@@ -1,7 +1,7 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App.jsx';
-import './styles/ios27-glass.css';
+import './styles/huigou-mobile.css';
 
 const rootEl = document.getElementById('root');
 createRoot(rootEl).render(

@@ -233,6 +233,24 @@ class ConstraintExtractor:
             if sc not in unique_subs and sc not in excluded_sub_categories:
                 unique_subs.append(sc)
 
+        # 跨相似名称子类目优先消歧：例如 "防晒指数 UPF100+ 防晒服" 属于防晒服、"神经酰胺爽肤水" 属于爽肤水
+        if set(unique_subs) == {"sunscreen", "sun_protection_clothing"}:
+            if (
+                "防晒霜" not in norm_q
+                and "防晒乳" not in norm_q
+                and ("upf" in norm_q or any(k in norm_q for k in ("防晒服", "防晒衣", "防晒外套", "皮肤衣")))
+            ):
+                unique_subs = ["sun_protection_clothing"]
+            elif "防晒霜" in norm_q or "防晒乳" in norm_q or "spf" in norm_q:
+                unique_subs = ["sunscreen"]
+        elif set(unique_subs) == {"b5_serum", "toner_lotion"}:
+            if (
+                "精华液" not in norm_q
+                and "b5精华" not in norm_q
+                and any(k in norm_q for k in ("爽肤水", "柔肤水", "精华水", "化妆水", "湿敷水"))
+            ):
+                unique_subs = ["toner_lotion"]
+
         # 若未直接命中子类目词，但命中特定独有规格/型号关键词，做安全辅助推断
         if not unique_subs and not sub_category_override:
             inferred = self._infer_sub_category_from_unique_cues(norm_q)
@@ -443,6 +461,9 @@ class ConstraintExtractor:
             (re.compile(r"(\d{4,5}\s*mm\s*防水|防水指数)", re.I), "windbreaker"),
             (re.compile(r"(主动降噪|\d{2}\s*db\s*降噪)", re.I), "nc_headphones"),
             (re.compile(r"(雷电4|thunderbolt\s*4)", re.I), "usb_hub_cable"),
+            (re.compile(r"(\d+\s*atm|双频\s*gps)", re.I), "smart_watch"),
+            (re.compile(r"(\d{4,5}\s*dpi|paw\s*3395)", re.I), "wireless_mouse"),
+            (re.compile(r"(upf\s*\d+|原纱防晒|冰丝防晒)", re.I), "sun_protection_clothing"),
         ]
         matched: List[str] = []
         for pat, sc in cue_map:
@@ -584,6 +605,30 @@ class ConstraintExtractor:
             _collect(
                 re.compile(r"(?<!\d)(\d+(?:\.\d+)?)\s*%"),
                 lambda m: _cast_spec_number(float(m.group(1)), is_integer=is_integer),
+            )
+
+        elif spec_key == "battery_days":
+            _collect(
+                re.compile(r"(?<!\d)(\d{1,2})\s*(?:天|日)"),
+                lambda m: int(m.group(1)),
+            )
+
+        elif spec_key == "waterproof_atm":
+            _collect(
+                re.compile(r"(?<!\d)(\d{1,2})\s*atm", re.I),
+                lambda m: int(m.group(1)),
+            )
+
+        elif spec_key == "dpi":
+            _collect(
+                re.compile(r"(?<!\d)(\d{4,5})\s*dpi", re.I),
+                lambda m: int(m.group(1)),
+            )
+
+        elif spec_key == "upf":
+            _collect(
+                re.compile(r"upf\s*(\d{2,3})\+?", re.I),
+                lambda m: int(m.group(1)),
             )
 
         return pos_hit, neg_hits

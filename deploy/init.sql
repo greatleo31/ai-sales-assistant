@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS sku_catalog (
     specs JSONB NOT NULL DEFAULT '{}'::jsonb,
     highlights JSONB NOT NULL DEFAULT '[]'::jsonb,
     image_path VARCHAR(256) NOT NULL,
-    cos_image_url VARCHAR(512) NOT NULL,
+    cos_image_url VARCHAR(512),
     search_query VARCHAR(256) NOT NULL,
     visual_description TEXT NOT NULL,
     visual_description_source VARCHAR(64) NOT NULL DEFAULT 'calibrated_from_retained_image',

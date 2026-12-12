@@ -131,8 +131,8 @@ class TestContextLedgerAndAttributionPipeline(unittest.TestCase):
         )
         self.assertEqual(len(active_msgs), 4)
         self.assertIn("更早前置轮次要点回顾", context_block)
-        self.assertIn("活跃轮次高保真记录", context_block)
-        self.assertIn("第4轮用户提问", context_block)
+        self.assertNotIn("活跃轮次高保真记录", context_block)
+        self.assertTrue(any("第4轮用户提问" in m.get("content", "") for m in active_msgs))
 
     def test_04_cross_encoder_reranker_and_hybrid_rerank_mode(self):
         """测试工业级 Cross-Encoder 精排重排器与 hybrid_rerank 模式"""

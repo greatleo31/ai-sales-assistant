@@ -82,11 +82,37 @@ class SlidingWindowRateLimiter:
             del self._queues[k]
 
 
-# 全局 20 RPM 默认限流器实例
+# 全局 20 RPM 会话/用户级默认限流器实例
 global_rate_limiter = SlidingWindowRateLimiter(
     limit=settings.rate_limit_rpm,
     window_seconds=60.0,
 )
+
+# 不可绕过的纯 IP 硬顶限流器（防止客户端旋转随机 session_id/user_id 绕过 20 RPM）
+ip_hard_rate_limiter = SlidingWindowRateLimiter(
+    limit=settings.ip_rate_limit_rpm,
+    window_seconds=60.0,
+)
+
+# 管理员登录防爆破限流器
+admin_login_rate_limiter = SlidingWindowRateLimiter(
+    limit=settings.admin_login_rpm,
+    window_seconds=60.0,
+)
+
+# C 端公开写接口（wishlist / feedback / guest-session）防刷限流器
+public_write_rate_limiter = SlidingWindowRateLimiter(
+    limit=settings.public_write_rpm,
+    window_seconds=60.0,
+)
+
+
+def reset_all_rate_limiters(key: Optional[str] = None) -> None:
+    """统一重置所有内存限流器（供单元测试清理状态）。"""
+    global_rate_limiter.reset(key)
+    ip_hard_rate_limiter.reset(key)
+    admin_login_rate_limiter.reset(key)
+    public_write_rate_limiter.reset(key)
 
 
 def enforce_rate_limit(

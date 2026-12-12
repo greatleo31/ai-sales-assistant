@@ -67,8 +67,8 @@ class TestStage1BackendAndSanitizer(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.client = TestClient(app)
         cls.analytics = get_admin_analytics_service()
-        auth = cls.analytics.authenticate_admin("admin", "admin123")
-        cls.token = auth["token"]
+        from app.core.security import create_access_token
+        cls.token = create_access_token({"sub": "admin", "username": "admin", "role": "super_admin", "tenant_id": "platform_huigou"})
         cls.client.headers["Authorization"] = f"Bearer {cls.token}"
         cls.analytics.reset_to_baseline()
 
@@ -216,7 +216,7 @@ class TestStage1BackendAndSanitizer(unittest.TestCase):
         message_id = decision_meta.get("message_id")
         self.assertTrue(message_id and message_id.startswith("msg"))
         self.assertEqual(decision_meta.get("client_ip"), test_ip)
-        self.assertEqual(decision_meta.get("tenant_id"), "tenant_all")
+        self.assertEqual(decision_meta.get("tenant_id"), "platform_huigou")
 
         # 提交一条点踩反馈
         fb_res = self.client.post(
@@ -262,30 +262,41 @@ class TestStage1BackendAndSanitizer(unittest.TestCase):
 
     def test_06_admin_7_core_modules_endpoints(self) -> None:
         """测试 Admin 管理后台 7 大核心模块的 API 响应结构与数据自洽性。"""
-        # 1. 登录认证
-        login_ok = self.client.post(
-            "/api/v1/admin/login",
-            json={"username": "admin", "password": "admin123"},
-        )
-        self.assertEqual(login_ok.status_code, 200)
-        self.assertIn("token", login_ok.json())
+        # 1. 登录认证（使用临时 PBKDF2 哈希配置校验真登录与错误密码拦截）
+        from app.config import settings
+        from app.core.security import hash_password_pbkdf2
+        orig_u, orig_h = settings.admin_username, settings.admin_password_hash
+        object.__setattr__(settings, "admin_username", "stage1_admin")
+        object.__setattr__(settings, "admin_password_hash", hash_password_pbkdf2("Stage1#Pass"))
+        try:
+            login_ok = self.client.post(
+                "/api/v1/admin/login",
+                json={"username": "stage1_admin", "password": "Stage1#Pass"},
+            )
+            self.assertEqual(login_ok.status_code, 200)
+            self.assertIn("token", login_ok.json())
 
-        login_bad = self.client.post(
-            "/api/v1/admin/login",
-            json={"username": "admin", "password": "wrong-password"},
-        )
-        self.assertEqual(login_bad.status_code, 401)
+            login_bad = self.client.post(
+                "/api/v1/admin/login",
+                json={"username": "stage1_admin", "password": "wrong-password"},
+            )
+            self.assertEqual(login_bad.status_code, 401)
+        finally:
+            object.__setattr__(settings, "admin_username", orig_u)
+            object.__setattr__(settings, "admin_password_hash", orig_h)
 
         # 2. 模块①：全景数据看板（由刚才的真实测试交互驱动）
         dash = self.client.get("/api/v1/admin/dashboard").json()
         self.assertGreaterEqual(dash["kpis"]["total_requests"], 1)
         self.assertGreaterEqual(dash["kpis"]["unique_ips"], 1)
 
-        # 3. 模块②：公共租户列表
-        pub_tenants = self.client.get("/api/v1/tenants/public").json()["tenants"]
-        self.assertGreaterEqual(len(pub_tenants), 1)
-        admin_tenants = self.client.get("/api/v1/admin/tenants").json()["tenants"]
-        self.assertGreaterEqual(len(admin_tenants), 1)
+        # 3. 验证旧版多租户接口已清理 (404)，新 SDD KG 与幻觉审计接口正常 (200)
+        self.assertEqual(self.client.get("/api/v1/tenants/public").status_code, 404)
+        self.assertEqual(self.client.get("/api/v1/admin/tenants").status_code, 404)
+        kg_stat = self.client.get("/api/v1/admin/kg-stats").json()
+        self.assertGreater(kg_stat["total_nodes"], 100)
+        hallu_stat = self.client.get("/api/v1/admin/hallucination-audits").json()
+        self.assertIn("zero_hallucination_rate_pct", hallu_stat["summary"])
 
         # 4. 模块⑤：RAG 与双路径松弛分析
         rag_stat = self.client.get("/api/v1/admin/rag-analytics").json()
@@ -305,9 +316,9 @@ class TestStage1BackendAndSanitizer(unittest.TestCase):
         self.assertGreaterEqual(handoffs["summary"]["total_tickets"], 0)
 
         cat_res = self.client.get("/api/v1/admin/catalog").json()
-        self.assertIn(cat_res["total_skus"], (60, 65))
+        self.assertEqual(cat_res["total_skus"], 110)
         self.assertEqual(len(cat_res["platform_rules"]), 3)
-        self.assertEqual(len(cat_res["orders"]), 10)
+        self.assertEqual(len(cat_res["orders"]), 20)
 
     def test_07_live_local_chat_gateway_8367_e2e(self) -> None:
         """实测通过本地 http://127.0.0.1:8367/v1 (protocol=chat, key=123) 跑通全链路 SSE 流式对话与硬件级 Prefix Cache。"""
@@ -333,7 +344,12 @@ class TestStage1BackendAndSanitizer(unittest.TestCase):
         telemetry = next(e["data"] for e in events if e["event"] == "telemetry")
         self.assertIn(
             telemetry["gateway_node"],
-            ["deepseek-flash-primary", "deepseek-flash-primary->deterministic-fallback"],
+            [
+                "mmsp-deepseek-flash",
+                "mmsp-deepseek-flash->deterministic-fallback",
+                "deepseek-flash-primary",
+                "deepseek-flash-primary->deterministic-fallback",
+            ],
         )
         self.assertTrue(telemetry["prefix_cache_aligned"])
         self.assertGreater(len(text_out.strip()), 30)

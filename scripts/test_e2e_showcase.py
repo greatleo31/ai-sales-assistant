@@ -85,7 +85,7 @@ class TestEndToEndShowcaseAndBenchmark(unittest.TestCase):
             s for s in self.catalog
             if s.get("visual_description_source") == "calibrated_from_retained_image"
         ]
-        self.assertEqual(len(image_backed_skus), 60)
+        self.assertEqual(len(image_backed_skus), 105)
         for sku in image_backed_skus:
             sku_id = sku["sku_id"]
             resp = self.client.get(f"/static/images/{sku_id}.jpg")
@@ -231,12 +231,12 @@ class TestEndToEndShowcaseAndBenchmark(unittest.TestCase):
         self.assertTrue(summary_file.exists(), "Missing data/eval_results_summary.json")
 
         bench = json.loads(bench_file.read_text(encoding="utf-8"))
-        self.assertEqual(len(bench["queries"]), 50)
+        self.assertEqual(len(bench["queries"]), 80)
 
         summary = json.loads(summary_file.read_text(encoding="utf-8"))
         b50 = summary["benchmark_50queries"]
-        self.assertEqual(b50["total_queries"], 50)
-        self.assertEqual(b50["total_passed"], 50)
+        self.assertEqual(b50["total_queries"], 80)
+        self.assertEqual(b50["total_passed"], 80)
         self.assertEqual(b50["factual_hallucinations_found"], 0)
 
         exp1 = summary["experiment_1_retrieval_ab"]

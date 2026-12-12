@@ -142,8 +142,8 @@ class TestPhase2To4SecuritySuite(unittest.TestCase):
         # mock_orders.json 中 ORD-20261001-001 属于用户 U1001
         order_id = "ORD-20261001-001"
 
-        # 1. 用户 U1001 正常核验 -> 返回 HTTP 200
-        res_owner = self.client.post(
+        # 0. 未携带 JWT 仅在请求体自报 user_id -> 严格拒绝 401（防止请求体身份伪造）
+        res_unauth = self.client.post(
             "/api/v1/aftersales/evaluate",
             json={
                 "order_id": order_id,
@@ -151,15 +151,29 @@ class TestPhase2To4SecuritySuite(unittest.TestCase):
                 "scenario": "return_7d",
             },
         )
+        self.assertEqual(res_unauth.status_code, 401)
+
+        # 1. 携带用户 U1001 合法 JWT 正常核验 -> 返回 HTTP 200
+        token_u1001 = create_access_token({"sub": "user_u1001", "user_id": "U1001", "role": "customer"})
+        res_owner = self.client.post(
+            "/api/v1/aftersales/evaluate",
+            headers={"Authorization": f"Bearer {token_u1001}"},
+            json={
+                "order_id": order_id,
+                "scenario": "return_7d",
+            },
+        )
         self.assertEqual(res_owner.status_code, 200)
         self.assertEqual(res_owner.json()["order_id"], order_id)
 
-        # 2. 用户 U1002 跨用户访问 -> 立即抛出 HTTP 403 Forbidden 拦截
+        # 2. 用户 U1002 携带自身 JWT 且伪造 body user_id=U1001 尝试跨用户访问 -> 立即抛出 HTTP 403 Forbidden
+        token_u1002 = create_access_token({"sub": "user_u1002", "user_id": "U1002", "role": "customer"})
         res_cross = self.client.post(
             "/api/v1/aftersales/evaluate",
+            headers={"Authorization": f"Bearer {token_u1002}"},
             json={
                 "order_id": order_id,
-                "user_id": "U1002",
+                "user_id": "U1001",
                 "scenario": "return_7d",
             },
         )
@@ -167,7 +181,6 @@ class TestPhase2To4SecuritySuite(unittest.TestCase):
         self.assertIn("权限拒绝", res_cross.json().get("detail", ""))
 
         # 3. 携带用户 U1002 的合法 JWT Token 跨用户访问 -> 同样拦截 403
-        token_u1002 = create_access_token({"sub": "user_u1002", "user_id": "U1002", "role": "customer"})
         res_jwt_cross = self.client.post(
             "/api/v1/aftersales/evaluate",
             headers={"Authorization": f"Bearer {token_u1002}"},

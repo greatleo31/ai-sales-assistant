@@ -64,8 +64,8 @@ class TestCleanAdminBackend(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.client = TestClient(app)
         cls.analytics = get_admin_analytics_service()
-        auth = cls.analytics.authenticate_admin("admin", "admin123")
-        cls.token = auth["token"]
+        from app.core.security import create_access_token
+        cls.token = create_access_token({"sub": "admin", "username": "admin", "role": "super_admin", "tenant_id": "platform_huigou"})
         cls.client.headers["Authorization"] = f"Bearer {cls.token}"
         # 确保以 100% 纯净零数据基线启动
         cls.analytics.reset_to_baseline()

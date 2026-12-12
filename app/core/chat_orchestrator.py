@@ -25,10 +25,7 @@ import re
 import sqlite3
 import time
 import uuid
-from dataclasses import dataclass, field
 from typing import Any, AsyncGenerator, Dict, List, Optional
-
-import httpx
 
 from app.config import settings
 from app.core.candidate_lock import (
@@ -40,6 +37,15 @@ from app.core.candidate_lock import (
     COMMON_COLOR_VOCAB,
 )
 from app.core.context_harness import DecisionLedgerState, HierarchicalContextHarness
+from app.core.hallucination_guard import RuntimeHallucinationGuard
+from app.core.llm_gateway import (
+    CircuitBreaker,
+    EWMALatencyRouter,
+    LLMGatewayNode,
+    MMSPLLMGateway,
+)
+from app.core.memory_store import get_memory_store
+from app.core.synthesizer import synthesize_deterministic_response
 from app.core.telemetry import count_tokens_exact
 from app.services.admin_analytics_service import analytics_service
 from app.services.constraint_extractor import ConstraintExtractor
@@ -149,355 +155,23 @@ VALID_IN_CATALOG_SUB_CATEGORIES = {
     "nc_headphones",
     "power_bank",
     "usb_hub_cable",
+    "bone_conduction_earphone",
+    "smart_watch",
+    "wireless_mouse",
     "hoodie",
     "knit_cardigan",
     "windbreaker",
     "cargo_pants",
     "tshirt",
+    "sun_protection_clothing",
     "facial_cream",
     "amino_cleanser",
     "sunscreen",
     "b5_serum",
     "salicylic_pads",
     "lip_balm",
+    "toner_lotion",
 }
-
-
-# ============================================================================
-# 1. 无锁三态熔断器 (CLOSED / OPEN / HALF_OPEN) 与 EWMA 延迟感知路由器
-# ============================================================================
-@dataclass
-class CircuitBreaker:
-    """无锁三态熔断器：CLOSED -> OPEN -> HALF_OPEN -> CLOSED。"""
-
-    node_name: str
-    failure_threshold: int = 3
-    recovery_timeout_sec: float = 15.0
-    state: str = "CLOSED"
-    failure_count: int = 0
-    last_failure_ts: float = 0.0
-
-    def allow_request(self) -> bool:
-        if self.state == "CLOSED":
-            return True
-        if self.state == "OPEN":
-            if (time.monotonic() - self.last_failure_ts) >= self.recovery_timeout_sec:
-                self.state = "HALF_OPEN"
-                return True
-            return False
-        # HALF_OPEN 允许探测请求通过
-        return True
-
-    def record_success(self) -> None:
-        self.failure_count = 0
-        self.state = "CLOSED"
-
-    def record_failure(self) -> None:
-        self.failure_count += 1
-        self.last_failure_ts = time.monotonic()
-        if self.state == "HALF_OPEN" or self.failure_count >= self.failure_threshold:
-            self.state = "OPEN"
-
-
-@dataclass
-class LLMGatewayNode:
-    name: str
-    protocol: str
-    url: str
-    api_key: str
-    model: str
-    enabled: bool = True
-    ewma_latency_ms: float = 450.0
-    alpha: float = 0.3
-    breaker: CircuitBreaker = field(init=False)
-
-    def __post_init__(self) -> None:
-        self.breaker = CircuitBreaker(node_name=self.name)
-
-    def update_latency(self, rtt_ms: float) -> None:
-        self.ewma_latency_ms = round(
-            self.alpha * rtt_ms + (1.0 - self.alpha) * self.ewma_latency_ms, 2
-        )
-
-
-class EWMALatencyRouter:
-    """
-    EWMA 延迟感知路由器 + 三态熔断器：
-      - 主节点：`deepseek-flash-primary` (`POST https://go.penguin.ooo/api/v1/responses`)
-      - 备用槽位：`vllm-fallback` (`settings.llm_fallback_enabled` 默认为 `False`，预留扩展)
-    """
-
-    def __init__(self) -> None:
-        self.primary_node = LLMGatewayNode(
-            name="deepseek-flash-primary",
-            protocol=settings.llm_protocol,
-            url=settings.llm_primary_responses_url,
-            api_key=settings.llm_primary_api_key,
-            model=settings.llm_primary_model,
-            enabled=True,
-            ewma_latency_ms=420.0,
-        )
-        self.fallback_node = LLMGatewayNode(
-            name="vllm-fallback",
-            protocol="chat_completions",
-            url=settings.llm_fallback_base_url,
-            api_key=settings.llm_fallback_api_key,
-            model=settings.llm_fallback_model,
-            enabled=settings.llm_fallback_enabled,
-            ewma_latency_ms=250.0,
-        )
-        self.nodes: List[LLMGatewayNode] = [self.primary_node, self.fallback_node]
-
-    def select_node(self) -> LLMGatewayNode:
-        """按启用状态、熔断器放行状态与 EWMA 延迟最低原则选择生成节点。"""
-        candidates = [
-            n for n in self.nodes if n.enabled and n.breaker.allow_request()
-        ]
-        if not candidates:
-            return self.primary_node
-        candidates.sort(key=lambda n: n.ewma_latency_ms)
-        return candidates[0]
-
-
-# ============================================================================
-# 2. 确定性零幻觉导购话术合成器（用于离线模式、熔断降级与事实保底）
-# ============================================================================
-def synthesize_deterministic_response(
-    user_query: str,
-    jev_decision: Dict[str, Any],
-    emotion_signal: Dict[str, Any],
-    rag_result: Optional[Dict[str, Any]],
-    order_result: Optional[Dict[str, Any]],
-    aftersales_result: Optional[Dict[str, Any]],
-    guard_warning: Optional[str] = None,
-    vision_info: Optional[Dict[str, Any]] = None,
-    is_meta_correction: bool = False,
-    missing_order_msg: Optional[str] = None,
-) -> str:
-    """
-    基于 100% 真实结构化上下文生成零幻觉导购/客服回复（所有价格、规格、时间差与差价均直接取自真源卡片）。
-    """
-    if missing_order_msg:
-        return missing_order_msg
-
-    if is_meta_correction:
-        return (
-            "已为您恢复并展示上一轮推荐的款式。系统已锁定前序选品快照，"
-            "请问针对这几款您还需要了解哪些具体规格、履约发货或使用场景？"
-        )
-
-    primary_intent = jev_decision.get("primary_intent", "product_recommend")
-    handoff_guard = bool(jev_decision.get("handoff_guard", False))
-    parts: List[str] = []
-
-    # 0. 多模态视觉识别特殊场景（非商品/模糊图、未上架商品三步应对法、在售商品看图前缀）
-    if vision_info:
-        v_scene = vision_info.get("scene_type", "")
-        v_item = vision_info.get("recognized_item") or "图片中的物品"
-        v_desc = vision_info.get("visual_description") or ""
-        v_tip = (
-            vision_info.get("related_category_tip")
-            or "如果您还需要搭配 3C 数码配件（如 65W~100W 氮化镓快充头、磁吸充电宝、笔记本内胆包）、换季机能服饰或温和护肤品，随时告诉我预算，我为您同场严选。"
-        )
-        if v_scene == "non_product_or_blurry":
-            desc_clause = f"（图中主要内容：{v_desc}）" if v_desc else ""
-            parts.append(
-                f"我已经仔细查看了您上传的图片{desc_clause}，但目前暂未识别出清晰具体的商品主体、包装规格铭牌或订单凭证信息。\n\n"
-                "为了帮您精准匹配同款/平替或核验售后，建议您：\n"
-                "1. **对准商品正面全貌或包装参数标签重新拍一张清晰照片**（点击右下角 `+` 号选择「拍照」或「照片」）；\n"
-                "2. 或者直接用文字告诉我您的**目标品类、预算上限与核心规格要求**，我立即为您检索！"
-            )
-            return "\n\n".join(parts)
-
-        if v_scene == "out_of_catalog_product":
-            desc_sentence = f"（外观特征：{v_desc}）" if v_desc else ""
-            parts.append(
-                f"通过视觉识别，我已经看清您上传的图片是一台/件**「{v_item}」**{desc_sentence}。\n\n"
-                f"- **库存核对说明**：非常抱歉，惠购官方自营库目前暂未上架**「{v_item}」**品类，已为您在上方弹出**【缺货商品心愿单】**卡片，您可以一键点选目标预算区间并登记到货提醒，采购团队将优先评估补货；\n"
-                f"- **跨品类选品建议**：{v_tip}"
-            )
-            return "\n\n".join(parts)
-
-        if v_scene == "in_catalog_product":
-            desc_sentence = f"（{v_desc}）" if v_desc else ""
-            parts.append(
-                f"已通过 V4.1 原生多模态视觉识别出您上传的图片为**「{v_item}」**{desc_sentence}。"
-            )
-
-    # 1. 高危维权 / 挫败情绪前置安抚与人工专员接管说明
-    if handoff_guard or emotion_signal.get("emotion_type") in ("negative", "frustrated"):
-        parts.append(
-            "非常理解您的心情，让您有不好的购物体验我们深感抱歉！系统已为您优先开启**【高级售后专员绿色通道】**，人工客服专员已同步接入跟进。"
-        )
-        if handoff_guard and not (aftersales_result or order_result or rag_result):
-            return "\n\n".join(parts)
-
-    # 2. 隐私红线守卫回复
-    if primary_intent == "privacy_guard" or guard_warning == "privacy_probe":
-        parts.append(
-            "请您完全放心，我们严格遵循个人信息与隐私保护规范：**导购助手绝不在后台记录、构建或跨会话追踪您的个人消费画像与敏感隐私标签**，仅基于您在当前对话窗口中主动提出的需求为您提供客观选品与售后咨询服务。"
-        )
-        return "\n\n".join(parts)
-
-    # 3. 售后资格与价保核验回复
-    if primary_intent == "aftersales_qa" and aftersales_result and aftersales_result.get("aftersales_card"):
-        ac = aftersales_result["aftersales_card"]
-        parts.append(
-            f"已为您调取订单 **`{ac['order_id']}`**（商品：**{ac['sku_title']}**，实付 **¥{ac['pay_amount']}**，当前到手价 **¥{ac['current_sku_price']}**）的秒级核验结果："
-        )
-        if "保价" in user_query or "价保" in user_query or "降价" in user_query or "差价" in user_query:
-            if ac["price_guarantee_15d_eligible"]:
-                parts.append(
-                    f"- **15天价格保护核验通过**：距离签收仅过 **{ac['elapsed_signed_hours']} 小时**（在 **360 小时** 价保窗口期内），当前商品降价差额为 **¥{ac['price_diff_amount']}**，系统支持立即为您退还差价 **¥{ac['price_diff_amount']}**。"
-                )
-            else:
-                parts.append(
-                    f"- **15天价格保护核验说明**：当前状态为 `{ac['price_guarantee_15d_reason_code']}`——{ac['price_guarantee_15d_explanation']}。"
-                )
-        else:
-            arb = ac.get("arbitration")
-            if arb and arb.get("decision_code") == "SPECIAL_APPROVED":
-                parts.append(
-                    f"- **双轨智能仲裁决议**：{arb['human_summary']}"
-                )
-            elif ac["return_7d_eligible"]:
-                parts.append(
-                    f"- **7天无理由退货核验通过**：该订单已签收 **{ac['elapsed_signed_hours']} 小时**（未超 **168 小时** 上限），且商品状态为**完好未拆封**，符合平台7天无理由退货条款，且享运费险补贴。"
-                )
-            else:
-                parts.append(
-                    f"- **7天无理由退货核验说明**：当前状态为 `{ac['return_7d_reason_code']}`——{ac['return_7d_explanation']}。"
-                )
-                if arb and arb.get("decision_code") == "DISPUTE_MEDIATED_CARE":
-                    parts.append(f"- **柔性关怀方案**：{arb['human_summary']}")
-                elif ac["price_guarantee_15d_eligible"]:
-                    parts.append(
-                        f"- **补充权益提醒**：虽然已拆封不支持无理由退货，但该订单符合 **15天价格保护** 条件，可退还差价 **¥{ac['price_diff_amount']}**。"
-                    )
-        return "\n\n".join(parts)
-
-    # 4. 订单物流状态查询回复
-    if primary_intent == "order_query" and order_result and order_result.get("order_card"):
-        oc = order_result["order_card"]
-        parts.append(
-            f"为您查到订单 **`{oc['order_id']}`**（**{oc['sku_title']}**，实付 **¥{oc['pay_amount']}**）的最新物流进展：\n"
-            f"- **当前状态**：{oc['order_status_zh']}\n"
-            f"- **承运物流**：{oc['logistics_company']}（运单号：`{oc['tracking_number']}`）\n"
-            f"- **最新轨迹**：{oc['latest_logistics_event']}"
-        )
-        return "\n\n".join(parts)
-
-    # 5. 商品推荐与双路径约束松弛回复
-    if rag_result and rag_result.get("product_cards"):
-        c_status = rag_result.get("constraint_status", "satisfied")
-        cards = rag_result["product_cards"]
-        p_map = {
-            pc["sku_id"]: pc
-            for pc in (rag_result.get("price_explain_cards") or [])
-            if isinstance(pc, dict) and pc.get("sku_id")
-        }
-
-        if c_status == "relaxed":
-            reason = rag_result.get("relaxation_reason") or "当前预算与目标规格存在冲突，已为您生成双路径折中方案："
-            parts.append(f"理解您的核心诉求！经检索核对，{reason}")
-            for card in cards:
-                sid = card["sku_id"]
-                pc = p_map.get(sid, {})
-                disc = pc.get(
-                    "discount_amount",
-                    round(float(card["original_price"]) - float(card["final_price"]), 2),
-                )
-                path_label = (
-                    "路径 A【保规格·微调预算】"
-                    if card.get("relaxation_path") == "relax_budget"
-                    else "路径 B【严守预算·微调规格】"
-                )
-                hl = "、".join(card.get("highlights", [])[:3])
-                parts.append(
-                    f"- **{path_label}**：推荐 **{card['title']}**（`{sid}`），当前到手价 **¥{card['final_price']}**（日常原价 **¥{card['original_price']}**，官方直降立减 **¥{disc}**）。标签：{card.get('match_badge')}；核心亮点：{hl}。"
-                )
-            parts.append("您可以根据更看重**核心规格达标**还是**严守预算上限**点击下方卡片或追问胶囊查看详情！")
-            return "\n\n".join(parts)
-
-        # 单品现货/发货时效专项答复（零推测、锚定真实履约字段、大厂专业自营话术）
-        is_shipping_inq = any(k in user_query for k in ("现货", "发货", "几天到", "到货", "发货地", "库存"))
-        if is_shipping_inq and cards:
-            c = cards[0]
-            w_city = c.get("warehouse_city", "广州自营数码仓")
-            sla_h = c.get("shipping_sla_hours", 24)
-            inv_st = c.get("inventory_status", "in_stock")
-            inv_zh = "现货在库" if inv_st == "in_stock" else "缺货/预售"
-            parts.append(
-                f"您好，商品 **{c['title']}**（`{c['sku_id']}`）当前为**{inv_zh}**状态。由**{w_city}**直发，官方承诺支付后 **{sla_h} 小时内**安排打包发出。"
-                f"正常情况下主流同城次日即可送达，省外常规地区预计 2~3 天送达（具体以您的收货地址为准）。\n\n"
-                "您可以点击下方卡片查看完整规格与实时时效！"
-            )
-            return "\n\n".join(parts)
-
-        # 满足硬约束的正常混合检索推荐
-        parts.append("为您从惠购官方自营商品池中精选出最匹配硬约束与实测口碑的款式：")
-        for idx, card in enumerate(cards[:3], 1):
-            sid = card["sku_id"]
-            pc = p_map.get(sid, {})
-            disc = pc.get(
-                "discount_amount",
-                round(float(card["original_price"]) - float(card["final_price"]), 2),
-            )
-            hl = "、".join(card.get("highlights", [])[:3])
-            parts.append(
-                f"{idx}. **{card['title']}**（`{sid}`）：当前到手价 **¥{card['final_price']}**（日常原价 **¥{card['original_price']}**，官方直降立减 **¥{disc}**）。核心亮点：{hl}。"
-            )
-        parts.append("您可以点击下方商品卡片查看完整参数与立减明细，或在下方追问胶囊中微调预算与规格！")
-        return "\n\n".join(parts)
-
-    # 6. 开放式提问、日常知识、外部平台对比或通用导购引导（离线确定性兜底）
-    q_lower = (user_query or "").lower()
-    if (
-        guard_warning == "competitor"
-        or any(k in q_lower for k in ("淘宝", "天猫", "千问", "京东", "拼多多", "唯品会", "得物", "什么平台", "哪家平台", "正品", "货源", "靠谱吗"))
-    ):
-        parts.append(
-            "我是**惠购官方首席选品顾问**。**惠购（Huigou）**是官方直营与品牌严选平台，与传统综合电商平台相比，我们坚持三大核心标准：\n"
-            "1. **官方直营与全检溯源**：在售 **3C数码、换季服饰、美妆个护** 全量商品均由品牌直发并通过入仓质检；\n"
-            "2. **无套路真直降**：废除跨店满减与复杂凑单，直接透明呈现**日常原价**与**当前到手价**；\n"
-            "3. **确定性售后兜底**：全品类享签收次日零点起 **7 天无理由退货（168小时）**、**15 天自动价保退差（360小时）** 及退货运费险补贴。\n\n"
-            "您可以直接告诉我您的目标品类、预算上限或具体规格参数，我为您做客观选品对比！"
-        )
-        return "\n\n".join(parts)
-
-    if any(k in q_lower for k in ("天气", "下雨", "降温", "穿什么", "穿搭", "换季", "露营", "徒步", "防晒", "紫外线")):
-        parts.append(
-            "作为**惠购官方首席选品顾问**，针对换季出行与天气变化，给您一套实用的穿搭建议：\n"
-            "- **降温/阴雨/户外徒步**：建议采用「三层穿衣法」，外层优选具备高防风防水指数的**三合一冲锋衣**（带可拆卸抓绒内胆，冷热皆宜），下装搭配耐磨防泼水工装裤或高弹垂感运动卫裤；\n"
-            "- **晴热/强紫外线通勤**：优选具备 **UPF50+ 原纱防晒认证**、冰丝凉感透气的防晒衣，内搭高克重重磅纯棉 T 恤，兼顾透气与版型。\n\n"
-            "您可以告诉我您的**预算范围（如 200 元以内）**或具体场景，我立即从惠购服饰严选库中为您匹配实测好款！"
-        )
-        return "\n\n".join(parts)
-
-    if any(k in q_lower for k in ("送礼", "礼物", "男朋友", "女朋友", "生日", "纪念日", "父母", "长辈", "买什么好", "好物")):
-        parts.append(
-            "作为**惠购官方首席选品顾问**，为您梳理三个高口碑、不踩雷的严选送礼方向：\n"
-            "1. **实用 3C 数码（送男生/通勤党首选）**：如 **65W~100W 氮化镓多口快充头**、**3C 认证超薄磁吸充电宝** 或 **防震电脑内胆包**，高频刚需且参数扎实；\n"
-            "2. **品质换季穿搭（男女皆宜）**：如 **三合一防风防水冲锋衣** 或 **UPF50+ 冰丝防晒衣**，实穿度极高；\n"
-            "3. **温和美妆个护（送女生/贴心关怀）**：如 **氨基酸温和洁面慕斯**、**玻尿酸修护精华/面霜**，敏感肌也能安心用。\n\n"
-            "您可以告诉我您的**预算上限（如 100 元内 / 300 元内）**和收礼对象，我马上为您精准锁定款式！"
-        )
-        return "\n\n".join(parts)
-
-    if any(k in q_lower for k in ("氮化镓", "gan", "pd快充", "毫安", "额定容量", "氨基酸", "敏感肌", "烟酰胺", "玻尿酸", "防水指数", "upf")):
-        parts.append(
-            "作为**惠购官方首席选品顾问**，为您一针见血拆解核心参数门道：\n"
-            "- **数码充电看真实输出与认证**：氮化镓（GaN）体积小发热低，笔记本建议选 **65W 及以上多口 PD 快充**；充电宝需认准 **3C 认证（可上飞机）** 及额定容量转化率；\n"
-            "- **美妆护肤看核心成分与温和度**：敏感肌优先选 **纯氨基酸表活、无酒精无香精** 配方；修护屏障看神经酰胺与泛醇（B5），提亮看烟酰胺浓度；\n"
-            "- **功能服饰看硬核指标**：防晒衣认准 **UPF50+ 原纱防晒**（水洗不衰减），冲锋衣重点看防水透湿指数与压胶工艺。\n\n"
-            "如果您有心仪的品类和预算，直接发给我，我帮您按硬核参数筛出最高性价比的严选款！"
-        )
-        return "\n\n".join(parts)
-
-    parts.append(
-        "您好！我是**惠购官方首席选品顾问**。惠购坚持「官方直营·品牌严选·无套路真直降」，为您提供 **3C数码、换季服饰、美妆个护** 的参数级精准选品、**预算与规格冲突双路径推荐**，以及 **订单物流追踪与 7 天无理由（168h）/ 15 天自动价保（360h）秒级核验**。您可以直接告诉我目标品类、预算上限或具体规格要求！"
-    )
-    return "\n\n".join(parts)
 
 
 def format_sse_event(event: str, data: Any) -> str:
@@ -540,6 +214,8 @@ class ShoppingAgentOrchestrator:
             context_window_limit=self.context_window_limit
         )
         self.llm_router = llm_router or EWMALatencyRouter()
+        self.mmsp_gateway = MMSPLLMGateway()
+        self.memory_store = get_memory_store()
 
         # 加载 60-SKU 图像指纹库 (image_manifest.json + ecommerce_catalog_60skus.json)，用于 0ms 精确识别在售商品原图及离线视觉兜底
         self._image_sha256_map: Dict[str, Dict[str, Any]] = {}
@@ -597,9 +273,9 @@ class ShoppingAgentOrchestrator:
         if raw_str.startswith("data:"):
             header, _, b64_part = raw_str.partition(",")
             raw_b64 = b64_part.strip()
-            m = re.match(r"data:(image/[a-zA-Z0-9.+-]+);base64", header)
+            m = re.match(r"data:(image/(?:jpeg|jpg|png|webp));base64", header, flags=re.IGNORECASE)
             if m:
-                mime_type = m.group(1)
+                mime_type = m.group(1).lower()
         data_url = f"data:{mime_type};base64,{raw_b64}"
 
         # Step A: 0ms 校验是否命中 60-SKU 官方商品图 SHA-256 指纹
@@ -622,125 +298,74 @@ class ShoppingAgentOrchestrator:
         except Exception:
             pass
 
-        # Step B: 调用 V4.1 (deepseek-flash) 原生多模态接口进行结构化视觉理解
+        # Step B: 调用 MMSP (deepseek-flash) 原生多模态接口进行结构化视觉理解
         if allow_remote_llm and node.api_key:
-            target_url = node.url.rstrip("/")
-            if not target_url.endswith("/chat/completions"):
-                if target_url.endswith("/responses"):
-                    target_url = target_url[: -len("/responses")] + "/chat/completions"
-                else:
-                    target_url = f"{target_url}/chat/completions"
-            effective_model = node.model
-            if effective_model in ("api-v4.1-flash", "deepseek-v4.1-flash"):
-                effective_model = "deepseek-flash"
-
             vision_prompt = (
                 "你是惠购官方首席选品顾问的原生视觉识别模块。请仔细观察用户上传的图片，并结合用户的文字提问："
                 f"「{user_query}」\n"
-                "惠购当前在售的 17 个细分类目英文 key 列表如下：\n"
-                "- 3C数码：laptop_bag(笔记本电脑包/内胆包), gan_charger(氮化镓快充头/充电器), mechanical_keyboard(机械键盘), "
-                "nc_headphones(降噪耳机/头戴式耳机), power_bank(充电宝/移动电源), usb_hub_cable(扩展坞/Type-C数据线)\n"
-                "- 换季服饰：hoodie(连帽卫衣), knit_cardigan(针织开衫), windbreaker(三合一冲锋衣/防风外套), cargo_pants(工装裤), tshirt(纯棉T恤)\n"
-                "- 美妆个护：facial_cream(保湿修护面霜), amino_cleanser(氨基酸洁面乳), sunscreen(防晒霜), b5_serum(B5修护精华液), "
-                "salicylic_pads(水杨酸棉片), lip_balm(润唇膏)\n\n"
-                "请判断图片属于以下哪一种场景（scene_type）：\n"
-                "1. in_catalog_product：图片中的核心商品属于上述 17 个在售细分类目之一；\n"
-                "2. out_of_catalog_product：图片中是明确的具体商品（如空气炸锅、咖啡机、跑鞋、运动鞋、鼠标、手机、手表、马克杯、猫粮、吹风机、口红、香水等），但不属于上述 17 个在售子类目；\n"
-                "3. aftersales_evidence：图片是订单截图、物流破损照片、瑕疵凭证或用户明确要求退换货/价保核验；\n"
-                "4. non_product_or_blurry：图片是纯风景、表情包、人物自拍、纯色无意义图案或过于模糊无法辨认具体商品。\n\n"
+                "惠购当前在售的 22 个细分类目英文 key 列表如下：\n"
+                "- 3C数码：laptop_bag(笔记本电脑包), gan_charger(氮化镓快充头), mechanical_keyboard(机械键盘), "
+                "nc_headphones(降噪耳机), power_bank(充电宝), usb_hub_cable(拓展坞), bone_conduction_earphone(骨传导运动耳机), "
+                "smart_watch(智能运动手表), wireless_mouse(无线/电竞鼠标)\n"
+                "- 换季服饰：hoodie(连帽卫衣), knit_cardigan(针织开衫), windbreaker(冲锋衣), cargo_pants(工装裤), tshirt(短袖T恤), "
+                "sun_protection_clothing(户外防晒衣/防晒服)\n"
+                "- 美妆个护：facial_cream(保湿面霜), amino_cleanser(氨基酸洁面), sunscreen(防晒霜), b5_serum(B5修护精华液), "
+                "salicylic_pads(水杨酸棉片), lip_balm(润唇膏), toner_lotion(爽肤水/保湿水)\n\n"
                 "请严格只输出一个合法的 JSON 对象（禁止输出 Markdown 代码块标记），字段如下：\n"
                 "{\n"
                 '  "scene_type": "in_catalog_product" | "out_of_catalog_product" | "aftersales_evidence" | "non_product_or_blurry",\n'
-                '  "recognized_item": "识别出的具体物品中文名称（如：复古98键机械键盘、不锈钢空气炸锅、黑色越野跑鞋、纯色测试图案等）",\n'
-                '  "sub_category": "若 scene_type 为 in_catalog_product 则填写上述 17 个英文 key 之一，否则填 null",\n'
-                '  "visual_description": "35~65字客观描述图中物品的颜色、材质、外形结构或细节特征",\n'
+                '  "recognized_item": "识别出的具体物品中文名称",\n'
+                '  "sub_category": "若 scene_type 为 in_catalog_product 则填写上述 22 个英文 key 之一，否则填 null",\n'
+                '  "visual_description": "35~65字客观描述图中物品的外观结构与细节特征",\n'
                 '  "visual_keywords": "2~4个核心中文检索词（空格分隔）",\n'
-                '  "related_category_tip": "若为 out_of_catalog_product，给出一句与惠购在售3C/服饰/美妆品类自然联动的贴心搭配建议"\n'
+                '  "related_category_tip": "若为 out_of_catalog_product，给出一句与惠购在售品类自然联动的搭配建议"\n'
                 "}"
             )
-            headers = {
-                "Authorization": f"Bearer {node.api_key}",
-                "Content-Type": "application/json",
-            }
-            payload = {
-                "model": effective_model,
-                "messages": [
-                    {
-                        "role": "user",
-                        "content": [
-                            {"type": "text", "text": vision_prompt},
-                            {"type": "image_url", "image_url": {"url": data_url}},
-                        ],
-                    }
-                ],
-                "thinking": {"type": "disabled"},
-                "stream": False,
-                "max_tokens": 320,
-            }
-            for attempt in range(2):
-                try:
-                    async with httpx.AsyncClient(timeout=12.0) as client:
-                        resp = await client.post(target_url, headers=headers, json=payload)
-                    if resp.status_code == 200:
-                        resp_json = resp.json()
-                        raw_txt = (
-                            ((resp_json.get("choices") or [{}])[0].get("message") or {}).get("content")
-                            or ""
-                        ).strip()
-                        cleaned_txt = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_txt, flags=re.IGNORECASE).strip()
-                        m_json = re.search(r"\{.*\}", cleaned_txt, flags=re.DOTALL)
-                        if m_json:
-                            parsed = json.loads(m_json.group(0))
-                            scene = str(parsed.get("scene_type") or "").strip()
-                            rec_item = str(parsed.get("recognized_item") or "图中物品").strip()
-                            sub_cat = parsed.get("sub_category")
-                            if isinstance(sub_cat, str):
-                                sub_cat = sub_cat.strip()
-                            if sub_cat not in VALID_IN_CATALOG_SUB_CATEGORIES:
-                                # 尝试用 ConstraintExtractor 从识别名称与关键词中反推子类目
-                                ext_probe = self.extractor.extract(
-                                    f"{rec_item} {parsed.get('visual_keywords', '')}"
-                                )
-                                sub_cat = ext_probe.get("sub_category")
+            parsed = await self.mmsp_gateway.analyze_image_mmsp(
+                node=node,
+                image_data_url=data_url,
+                vision_prompt=vision_prompt,
+            )
+            if isinstance(parsed, dict):
+                scene = str(parsed.get("scene_type") or "").strip()
+                rec_item = str(parsed.get("recognized_item") or "图中物品").strip()
+                sub_cat = parsed.get("sub_category")
+                if isinstance(sub_cat, str):
+                    sub_cat = sub_cat.strip()
+                if sub_cat not in VALID_IN_CATALOG_SUB_CATEGORIES:
+                    ext_probe = self.extractor.extract(f"{rec_item} {parsed.get('visual_keywords', '')}")
+                    sub_cat = ext_probe.get("sub_category")
 
-                            # 若识别出的物品命中缺货品类词表，强制归类为 out_of_catalog_product
-                            if missing_item_keywords and any(
-                                kw in rec_item for kw in missing_item_keywords
-                            ):
-                                scene = "out_of_catalog_product"
-                                sub_cat = None
-                            elif scene == "in_catalog_product" and not sub_cat:
-                                scene = "out_of_catalog_product"
-                            elif sub_cat in VALID_IN_CATALOG_SUB_CATEGORIES and scene not in (
-                                "aftersales_evidence",
-                                "non_product_or_blurry",
-                            ):
-                                scene = "in_catalog_product"
+                if missing_item_keywords and any(kw in rec_item for kw in missing_item_keywords):
+                    scene = "out_of_catalog_product"
+                    sub_cat = None
+                elif scene == "in_catalog_product" and not sub_cat:
+                    scene = "out_of_catalog_product"
+                elif sub_cat in VALID_IN_CATALOG_SUB_CATEGORIES and scene not in (
+                    "aftersales_evidence",
+                    "non_product_or_blurry",
+                ):
+                    scene = "in_catalog_product"
 
-                            if scene not in (
-                                "in_catalog_product",
-                                "out_of_catalog_product",
-                                "aftersales_evidence",
-                                "non_product_or_blurry",
-                            ):
-                                scene = "in_catalog_product" if sub_cat else "out_of_catalog_product"
+                if scene not in (
+                    "in_catalog_product",
+                    "out_of_catalog_product",
+                    "aftersales_evidence",
+                    "non_product_or_blurry",
+                ):
+                    scene = "in_catalog_product" if sub_cat else "out_of_catalog_product"
 
-                            return {
-                                "scene_type": scene,
-                                "recognized_item": rec_item,
-                                "matched_sku_id": None,
-                                "sub_category": sub_cat if scene == "in_catalog_product" else None,
-                                "visual_description": str(parsed.get("visual_description") or "").strip(),
-                                "visual_keywords": str(parsed.get("visual_keywords") or rec_item).strip(),
-                                "related_category_tip": str(parsed.get("related_category_tip") or "").strip(),
-                                "data_url": data_url,
-                                "vision_source": "v4_1_native_multimodal",
-                            }
-                except Exception as exc:
-                    if attempt == 0:
-                        await asyncio.sleep(0.25)
-                        continue
-                    logger.warning(f"[ShoppingAgentOrchestrator] V4.1 视觉预解析降级: {exc}")
+                return {
+                    "scene_type": scene,
+                    "recognized_item": rec_item,
+                    "matched_sku_id": None,
+                    "sub_category": sub_cat if scene == "in_catalog_product" else None,
+                    "visual_description": str(parsed.get("visual_description") or "").strip(),
+                    "visual_keywords": str(parsed.get("visual_keywords") or rec_item).strip(),
+                    "related_category_tip": str(parsed.get("related_category_tip") or "").strip(),
+                    "data_url": data_url,
+                    "vision_source": "mmsp_native_multimodal",
+                }
 
         # Step C: 离线确定性视觉降级（结合用户附加文本与特征词推断）
         q_text = (user_query or "").strip()
@@ -830,149 +455,16 @@ class ShoppingAgentOrchestrator:
         timeout_sec: float = 18.0,
         messages_list: Optional[List[Dict[str, Any]]] = None,
     ) -> AsyncGenerator[Dict[str, Any], None]:
-        """
-        调用主生成模型流式接口，同时兼容：
-          1. OpenAI `chat` 协议 (`POST /v1/chat/completions`)：
-             - 传入 `messages_list` 时，直接作为 Append-Only 多轮消息数组上送
-               (`messages[0]` 恒为 `role="system"` 的静态前缀，其后为纯净历史与当前轮 user 消息)，
-               实现前序轮次物理级 KV Prefix Cache 复用；
-             - 未传入时回退为单条 user 双消息结构：`messages[0]` 传 `static_prefix`，
-               `messages[1]` 传 `input_text` 与可选多模态 `image_url`；
-          2. OpenAI `responses` 协议 (`POST /v1/responses`)：
-             - `instructions` 传入 `static_prefix`，`input` 传入 `input_text`。
-        """
-        headers = {
-            "Authorization": f"Bearer {node.api_key}",
-            "Content-Type": "application/json",
-            "Accept": "text/event-stream",
-        }
-        is_chat_protocol = (
-            node.protocol.lower() in ("chat", "chat_completions")
-            or node.url.rstrip("/").endswith("/chat/completions")
-            or node.url.rstrip("/").endswith("/v1")
-        )
-        effective_model = node.model
-        if effective_model in ("api-v4.1-flash", "deepseek-v4.1-flash"):
-            effective_model = "deepseek-flash"
-
-        if is_chat_protocol:
-            target_url = node.url.rstrip("/")
-            if not target_url.endswith("/chat/completions"):
-                target_url = f"{target_url}/chat/completions"
-            if messages_list:
-                # Append-Only 多轮消息数组：system 静态前缀 + 纯净历史 + 当前轮 user 消息
-                payload_messages: List[Dict[str, Any]] = [dict(m) for m in messages_list]
-                if image_data_url and payload_messages:
-                    last_msg = payload_messages[-1]
-                    if last_msg.get("role") == "user" and isinstance(last_msg.get("content"), str):
-                        last_msg["content"] = [
-                            {"type": "text", "text": last_msg["content"]},
-                            {"type": "image_url", "image_url": {"url": image_data_url}},
-                        ]
-            else:
-                user_content: Any = (
-                    [
-                        {"type": "text", "text": input_text},
-                        {"type": "image_url", "image_url": {"url": image_data_url}},
-                    ]
-                    if image_data_url
-                    else input_text
-                )
-                payload_messages = [
-                    {"role": "system", "content": instructions},
-                    {"role": "user", "content": user_content},
-                ]
-            payload: Dict[str, Any] = {
-                "model": effective_model,
-                "messages": payload_messages,
-                "thinking": {"type": "disabled"},
-                "stream": True,
-            }
-        else:
-            target_url = node.url
-            payload = {
-                "model": effective_model,
-                "instructions": instructions,
-                "input": input_text,
-                "reasoning": {"effort": "low"},
-                "stream": True,
-            }
-
-        emitted_any = False
-        for attempt in range(2):
-            try:
-                async with httpx.AsyncClient(timeout=timeout_sec) as client:
-                    async with client.stream(
-                        "POST", target_url, headers=headers, json=payload
-                    ) as resp:
-                        if resp.status_code != 200:
-                            body = await resp.aread()
-                            raise RuntimeError(
-                                f"LLM stream HTTP {resp.status_code} ({target_url}): {body[:200]!r}"
-                            )
-
-                        current_event = ""
-                        async for raw_line in resp.aiter_lines():
-                            line = raw_line.strip()
-                            if not line:
-                                continue
-                            if line.startswith("event:"):
-                                current_event = line[6:].strip()
-                                continue
-                            if not line.startswith("data:"):
-                                continue
-                            data_str = line[5:].strip()
-                            if data_str == "[DONE]":
-                                break
-                            try:
-                                evt_obj = json.loads(data_str)
-                            except Exception:
-                                continue
-
-                            if current_event == "error" or evt_obj.get("type") == "error":
-                                err_msg = (evt_obj.get("error") or {}).get("message") or str(evt_obj)
-                                raise RuntimeError(f"LLM stream error event: {err_msg}")
-
-                            if is_chat_protocol or evt_obj.get("object") == "chat.completion.chunk":
-                                choices = evt_obj.get("choices") or []
-                                if choices:
-                                    delta_obj = choices[0].get("delta") or {}
-                                    delta_txt = delta_obj.get("content")
-                                    if delta_txt:
-                                        emitted_any = True
-                                        yield {"type": "delta", "delta": delta_txt}
-                                usage_raw = evt_obj.get("usage")
-                                if isinstance(usage_raw, dict) and usage_raw:
-                                    cached_tok = int(
-                                        (usage_raw.get("prompt_tokens_details") or {}).get("cached_tokens")
-                                        or usage_raw.get("prompt_cache_hit_tokens")
-                                        or 0
-                                    )
-                                    yield {
-                                        "type": "usage",
-                                        "usage": {
-                                            "input_tokens": int(usage_raw.get("prompt_tokens") or 0),
-                                            "output_tokens": int(usage_raw.get("completion_tokens") or 0),
-                                            "input_tokens_details": {"cached_tokens": cached_tok},
-                                        },
-                                    }
-                            else:
-                                evt_type = evt_obj.get("type") or current_event
-                                if evt_type == "response.output_text.delta":
-                                    delta_txt = evt_obj.get("delta", "")
-                                    if delta_txt:
-                                        emitted_any = True
-                                        yield {"type": "delta", "delta": delta_txt}
-                                elif evt_type == "response.completed":
-                                    resp_obj = evt_obj.get("response") or {}
-                                    usage_obj = resp_obj.get("usage") or {}
-                                    yield {"type": "usage", "usage": usage_obj}
-                break
-            except Exception as exc:
-                if attempt == 0 and not emitted_any:
-                    await asyncio.sleep(0.25)
-                    continue
-                raise exc
+        """统一委托给 MMSP 网关执行异步流式生成。"""
+        msgs = list(messages_list[1:] if (messages_list and messages_list[0].get('role') == 'system') else (messages_list or [{'role': 'user', 'content': input_text}]))
+        async for ev in self.mmsp_gateway.stream_chat_mmsp(
+            node=node,
+            static_prefix=instructions,
+            messages_list=msgs,
+            image_data_url=image_data_url,
+            timeout_sec=timeout_sec,
+        ):
+            yield ev
 
     async def stream_chat(
         self,
@@ -983,12 +475,15 @@ class ShoppingAgentOrchestrator:
         allow_remote_llm: bool = True,
         allow_remote_embedding: bool = False,
         retrieval_mode: str = "hybrid_rrf",
-        tenant_id: str = "tenant_all",
+        tenant_id: str = "platform_huigou",
         client_ip: str = "127.0.0.1",
         user_agent: str = "Mozilla/5.0",
         image_base64: Optional[str] = None,
         current_user: Optional[Dict[str, Any]] = None,
         strict_pbac: bool = False,
+        user_id: Optional[str] = None,
+        enable_long_term_memory: bool = True,
+        enable_kg_reasoning: bool = True,
     ) -> AsyncGenerator[str, None]:
         """
         执行全链路状态机并按序 yield 标准 SSE 帧：
@@ -1140,14 +635,19 @@ class ShoppingAgentOrchestrator:
         # ====================================================================
         yield format_sse_event("agent_status", {"status": "analyzing", "text": "惠购小助手正在理解您的需求与偏好..."})
 
+        current_ledger = self.memory_store.load_ledger(session_id)
         extracted = self.extractor.extract(clean_query)
+        applied_prefs: List[str] = []
+        if enable_long_term_memory and user_id:
+            self.memory_store.extract_and_persist_preferences(user_id, clean_query, extracted)
+            extracted, applied_prefs = self.memory_store.apply_user_preferences(user_id, extracted)
 
         # 全平台未覆盖品类词表（优先检测当前句是否切换到未上架新品类）
         missing_item_keywords = [
             "空气炸锅", "电饭煲", "微波炉", "咖啡机", "破壁机", "榨汁机", "吹风机", "吸尘器",
             "扫地机器人", "洗地机", "洗衣机", "冰箱", "空调", "电视", "投影仪", "显卡",
-            "主板", "内存条", "固态硬盘", "显示器", "无线鼠标", "电竞鼠标", "鼠标", "游戏手柄",
-            "手机", "平板", "iPad", "智能手表", "手环", "相机", "无人机", "筋膜枪",
+            "主板", "内存条", "固态硬盘", "显示器", "游戏手柄",
+            "手机", "平板", "iPad", "手环", "相机", "无人机", "筋膜枪",
             "电动牙刷", "剃须刀", "越野跑鞋", "跑鞋", "运动鞋", "篮球鞋", "球鞋", "皮鞋",
             "马丁靴", "连衣裙", "半身裙", "牛仔裤", "羽绒服", "行李箱", "拉杆箱", "墨镜",
             "冻干猫粮", "猫粮", "狗粮", "猫砂", "咖啡", "零食", "奶粉", "香水", "口红",
@@ -1379,6 +879,7 @@ class ShoppingAgentOrchestrator:
                 extracted_constraints=extracted,
                 mode=retrieval_mode,
                 allow_remote_embedding=allow_remote_embedding,
+                enable_kg_reasoning=enable_kg_reasoning,
             )
         )
         jev_decision, pre_rag_result = await asyncio.gather(jev_task, rag_pre_task)
@@ -1604,20 +1105,46 @@ class ShoppingAgentOrchestrator:
         )
 
         product_cards_list = rag_result["product_cards"] if rag_result else []
+        ledger_constraints = dict(extracted)
+        if ledger_constraints.get("max_price") is not None and "budget_max" not in ledger_constraints:
+            ledger_constraints["budget_max"] = ledger_constraints["max_price"]
+        if isinstance(ledger_constraints.get("excluded_specs"), dict):
+            ledger_constraints["excluded_specs"] = [
+                f"{k}!={v}" for k, vals in ledger_constraints["excluded_specs"].items() for v in (vals or [])
+            ]
+        num_specs = dict(ledger_constraints.get("numeric_specs") or {})
+        for sc in ledger_constraints.get("spec_constraints") or []:
+            if isinstance(sc, dict) and sc.get("key") and sc.get("key") != "final_price":
+                num_specs[sc["key"]] = f"{sc.get('op', '')}{sc.get('value')}"
+        ledger_constraints["numeric_specs"] = num_specs
         session_ledger = HierarchicalContextHarness.evolve_ledger(
-            current_ledger=None,
+            current_ledger=current_ledger,
             session_id=session_id,
             current_query=clean_query,
             detected_intent=primary_intent,
-            extracted_constraints=extracted,
+            extracted_constraints=ledger_constraints,
             recommended_cards=product_cards_list,
             handoff_flag=handoff_guard,
+        )
+        self.memory_store.save_ledger(
+            session_id=session_id,
+            ledger=session_ledger,
+            turn_digest={
+                "turn": session_ledger.turn_count,
+                "query": clean_query[:80],
+                "intent": primary_intent,
+                "sub_category": sub_category or session_ledger.locked_sub_category,
+                "budget_max": session_ledger.budget_max,
+                "top_skus": [c.get("sku_id") for c in product_cards_list[:3] if c.get("sku_id")],
+            },
         )
 
         decision_meta_payload = {
             "message_id": message_id,
             "session_id": session_id,
-            "tenant_id": tenant_id,
+            "tenant_id": "platform_huigou",
+            "user_id": user_id,
+            "applied_preferences": applied_prefs,
             "client_ip": client_ip,
             "primary_intent": primary_intent,
             "intent_confidence": jev_decision.get("intent_confidence", 1.0),
@@ -1704,6 +1231,8 @@ class ShoppingAgentOrchestrator:
             ),
             "handoff_card": handoff_card,
             "wishlist_card": wishlist_card,
+            "kg_reasoning_card": rag_result.get("kg_reasoning_card") if rag_result else None,
+            "tradeoff_card": rag_result.get("tradeoff_card") if rag_result else None,
         }
         yield format_sse_event("ui_cards", ui_cards_payload)
 
@@ -1748,7 +1277,7 @@ class ShoppingAgentOrchestrator:
         history_block, active_msgs = HierarchicalContextHarness.assemble_hierarchical_context(
             history=trimmed_history,
             ledger=session_ledger,
-            active_turns_window=8,
+            active_turns_window=20,
         )
 
         vision_context_block = ""
@@ -1815,9 +1344,9 @@ class ShoppingAgentOrchestrator:
             f"{volatile_metrics_block}"
         )
 
-        # Append-Only 多轮 messages 数组：[system 静态前缀] + [100% 纯净历史 (零动态污染)] + [当前轮 user]
+        # Append-Only 多轮 messages 数组：[system 静态前缀] + [至多 20 轮高保真历史 (不与 history_block 重复)] + [当前轮 user]
         messages_list: List[Dict[str, Any]] = [{"role": "system", "content": static_prefix}]
-        for h_msg in trimmed_history:
+        for h_msg in active_msgs:
             h_role = str(h_msg.get("role") or "user")
             if h_role not in ("user", "assistant"):
                 h_role = "user"
@@ -1878,15 +1407,16 @@ class ShoppingAgentOrchestrator:
                 yield format_sse_event("text_delta", {"delta": tail_piece})
             remote_succeeded = True
         elif allow_remote_llm and selected_node.api_key:
-            aligner = StreamOrderAligner(candidate_cards=rag_result["product_cards"] if rag_result else [])
+            initial_cards = list(rag_result["product_cards"]) if (rag_result and rag_result.get("product_cards")) else []
+            aligner = StreamOrderAligner(candidate_cards=initial_cards)
             t_llm_0 = time.perf_counter()
             try:
-                async for item in self._stream_remote_responses_api(
+                async for item in self.mmsp_gateway.stream_chat_mmsp(
                     node=selected_node,
-                    instructions=static_prefix,
-                    input_text=llm_input_text,
+                    static_prefix=static_prefix,
+                    messages_list=messages_list[1:],
                     image_data_url=vision_info.get("data_url") if vision_info else None,
-                    messages_list=messages_list,
+                    session_id=session_id,
                 ):
                     if item["type"] == "delta":
                         clean_delta = aligner.feed_chunk(item["delta"])
@@ -1924,7 +1454,6 @@ class ShoppingAgentOrchestrator:
                     remote_succeeded = True
                     selected_node.breaker.record_success()
                     selected_node.update_latency((time.perf_counter() - t_llm_0) * 1000.0)
-                    # 原子级重排卡片并写回会话缓存
                     aligned_cards = aligner.finalize_aligned_cards()
                     if aligned_cards and rag_result:
                         rag_result["product_cards"] = aligned_cards
@@ -1933,8 +1462,13 @@ class ShoppingAgentOrchestrator:
                             _SESSION_RECOMMENDED_CACHE[session_id]["recommended_skus"] = [
                                 c["sku_id"] for c in aligned_cards if c.get("sku_id")
                             ]
+                        if [c.get("sku_id") for c in aligned_cards] != [c.get("sku_id") for c in initial_cards]:
+                            yield format_sse_event(
+                                "ui_cards_sync",
+                                {"product_cards": aligned_cards, "reason": "stream_order_alignment"},
+                            )
             except Exception as exc:
-                logger.warning(f"[ShoppingAgentOrchestrator] 远端 /v1/responses 异常，切换本地确定性合成兜底: {exc}")
+                logger.warning(f"[ShoppingAgentOrchestrator] MMSP 远端网关异常，切换本地确定性合成兜底: {exc}")
                 selected_node.breaker.record_failure()
 
         if not remote_succeeded:
@@ -1957,6 +1491,7 @@ class ShoppingAgentOrchestrator:
                 vision_info=vision_info,
                 is_meta_correction=is_meta_correction,
                 missing_order_msg=missing_order_reply_msg,
+                ledger_summary=session_ledger.to_prompt_summary(),
             )
             # 模拟真实流式切片经过 SlidingWindowStreamFilter 输出
             chunk_size = 28
@@ -1975,16 +1510,50 @@ class ShoppingAgentOrchestrator:
                 emitted_full_text_parts.append(tail_piece)
                 yield format_sse_event("text_delta", {"delta": tail_piece})
 
-        # 阶段三分级置信度与兜底免责声明
+        # 阶段三分级置信度与兜底免责声明（无 Emoji 纯净文本）
         conf_val = float(jev_decision.get("intent_confidence", 1.0))
         is_fallback = bool(jev_decision.get("fallback_triggered", False))
         is_rule_synth = not remote_succeeded
         if (conf_val < 0.75 or is_fallback or is_rule_synth) and not missing_order_reply_msg and not handoff_guard:
-            disclaimer = "\n\n💡 温馨提示：以上信息由惠购平台规则知识库生成，具体商品配置、实时库存与优惠规则请以商品详情页最终结算为准。"
+            disclaimer = "\n\n[温馨提示] 以上信息由惠购平台规则知识库生成，具体商品配置、实时库存与优惠规则请以商品详情页最终结算为准。"
             emitted_full_text_parts.append(disclaimer)
             yield format_sse_event("text_delta", {"delta": disclaimer})
 
         full_emitted_text = "".join(emitted_full_text_parts)
+        # 在线 L3 运行时幻觉门控与自愈闭环
+        guard_res = RuntimeHallucinationGuard.verify_and_heal(
+            emitted_text=full_emitted_text,
+            user_query=clean_query,
+            product_cards=rag_result.get("product_cards") if rag_result else None,
+            price_cards=rag_result.get("price_explain_cards") if rag_result else None,
+            order_result=order_result,
+            aftersales_result=aftersales_result,
+            rag_result=rag_result,
+        )
+        if not guard_res["passed"]:
+            full_emitted_text = guard_res["healed_text"]
+            yield format_sse_event(
+                "grounding_patch",
+                {
+                    "passed": False,
+                    "violations": guard_res["violations"],
+                    "healed_text": guard_res["healed_text"],
+                    "patch_action": guard_res["patch_action"],
+                },
+            )
+        try:
+            if hasattr(analytics_service, "record_hallucination_audit"):
+                analytics_service.record_hallucination_audit(
+                    session_id=session_id,
+                    message_id=message_id,
+                    passed=bool(guard_res["passed"]),
+                    patch_action=str(guard_res.get("patch_action") or "none"),
+                    violations=guard_res.get("violations") or [],
+                    gateway_node=gateway_node_used,
+                )
+        except Exception:
+            pass
+
         if llm_output_tokens == 0:
             llm_output_tokens = count_tokens_exact(full_emitted_text)
 

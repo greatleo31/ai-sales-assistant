@@ -25,7 +25,6 @@ from typing import Any, Dict, List, Optional, Tuple
 from app.config import DATA_DIR
 
 ANALYTICS_DB_PATH: Path = DATA_DIR / "admin_analytics.db"
-ADMIN_TOKEN_SECRET: str = "ai-sales-assistant-admin-hmac-secret-2026"
 
 
 def get_static_constitution_metrics() -> Tuple[str, int]:
@@ -277,6 +276,18 @@ class AdminAnalyticsService:
 
                 CREATE INDEX IF NOT EXISTS idx_admin_audit_created ON admin_audit_logs(created_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_admin_audit_op ON admin_audit_logs(operator_id);
+
+                CREATE TABLE IF NOT EXISTS hallucination_audit_logs (
+                    audit_id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    message_id TEXT NOT NULL,
+                    passed INTEGER NOT NULL DEFAULT 1,
+                    patch_action TEXT NOT NULL DEFAULT 'none',
+                    violations_json TEXT NOT NULL DEFAULT '[]',
+                    gateway_node TEXT NOT NULL DEFAULT 'mmsp-deepseek-flash',
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_hallucination_created ON hallucination_audit_logs(created_at DESC);
                 """
             )
             try:
@@ -299,55 +310,128 @@ class AdminAnalyticsService:
                 DELETE FROM wishlist_hooks;
                 DELETE FROM eval_attribution_audit;
                 DELETE FROM admin_audit_logs;
+                DELETE FROM hallucination_audit_logs;
                 """
             )
+            try:
+                conn.execute("DELETE FROM session_ledgers")
+            except sqlite3.OperationalError:
+                pass
             conn.commit()
         finally:
             conn.close()
+        try:
+            from app.core.memory_store import get_memory_store
+            ms = get_memory_store()
+            with ms._lock:
+                ms._ledger_cache.clear()
+                ms._archive_cache.clear()
+        except Exception:
+            pass
         from app.core.telemetry import reset_baseline_prefix_md5
         reset_baseline_prefix_md5(None)
 
     # ==========================================================================
-    # 1. 管理员轻量鉴权
+    # 1. 管理员安全鉴权（委托 app.core.security，严格禁止硬编码口令与密钥）
     # ==========================================================================
     def authenticate_admin(self, username: str, password: str) -> Optional[Dict[str, Any]]:
-        if username.strip() == "admin" and password == "admin123":
-            exp = int(time.time()) + 86400 * 7
-            try:
-                from app.core.security import create_access_token
-                token = create_access_token(
-                    {
-                        "sub": "admin",
-                        "username": "admin",
-                        "role": "super_admin",
-                        "tenant_id": "platform_huigou",
-                    },
-                    expires_delta=timedelta(days=7),
-                )
-            except Exception:
-                payload = f"admin:{exp}"
-                sig = hmac.new(
-                    ADMIN_TOKEN_SECRET.encode("utf-8"),
-                    payload.encode("utf-8"),
-                    hashlib.sha256,
-                ).hexdigest()
-                token = f"{payload}:{sig}"
+        from app.core.security import create_access_token, verify_admin_credentials
 
-            return {
-                "token": token,
-                "username": "admin",
-                "nickname": "平台超级管理员",
+        if not verify_admin_credentials(username, password):
+            return None
+
+        clean_user = username.strip()
+        exp = int(time.time()) + 86400 * 7
+        token = create_access_token(
+            {
+                "sub": clean_user,
+                "username": clean_user,
                 "role": "super_admin",
-                "expires_at": exp,
-            }
-        return None
+                "tenant_id": "platform_huigou",
+            },
+            expires_delta=timedelta(days=7),
+        )
+        return {
+            "token": token,
+            "username": clean_user,
+            "nickname": "平台超级管理员",
+            "role": "super_admin",
+            "expires_at": exp,
+        }
 
-    def get_tenant_by_app_key(self, app_key: str) -> Optional[Dict[str, Any]]:
-        """根据 AppKey 查询对应的店铺租户配置。"""
-        for t in self.list_tenants():
-            if t.get("app_key") == app_key:
-                return t
-        return None
+    def record_hallucination_audit(
+        self,
+        session_id: str,
+        message_id: str,
+        passed: bool,
+        patch_action: str = "none",
+        violations: Optional[List[Dict[str, Any]]] = None,
+        gateway_node: str = "mmsp-deepseek-flash",
+    ) -> None:
+        audit_id = f"ha-{uuid.uuid4().hex[:12]}"
+        now_str = datetime.now(timezone.utc).isoformat()
+        conn = self._connect()
+        try:
+            conn.execute(
+                """
+                INSERT INTO hallucination_audit_logs (
+                    audit_id, session_id, message_id, passed, patch_action, violations_json, gateway_node, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    audit_id,
+                    session_id,
+                    message_id,
+                    1 if passed else 0,
+                    patch_action,
+                    json.dumps(violations or [], ensure_ascii=False),
+                    gateway_node,
+                    now_str,
+                ),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def get_hallucination_audits(self, limit: int = 50) -> Dict[str, Any]:
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                "SELECT * FROM hallucination_audit_logs ORDER BY rowid DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+            stat_row = conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS total_checked,
+                    SUM(CASE WHEN passed = 1 THEN 1 ELSE 0 END) AS passed_count,
+                    SUM(CASE WHEN passed = 0 THEN 1 ELSE 0 END) AS patched_count
+                FROM hallucination_audit_logs
+                """
+            ).fetchone()
+            total_c = int((stat_row["total_checked"] if stat_row else 0) or 0)
+            pass_c = int((stat_row["passed_count"] if stat_row else 0) or 0)
+            patch_c = int((stat_row["patched_count"] if stat_row else 0) or 0)
+            items = []
+            for r in rows:
+                d = dict(r)
+                try:
+                    d["violations"] = json.loads(d.pop("violations_json", "[]") or "[]")
+                except Exception:
+                    d["violations"] = []
+                d["passed"] = bool(d.get("passed"))
+                items.append(d)
+            return {
+                "summary": {
+                    "total_checked": total_c,
+                    "passed_count": pass_c,
+                    "patched_count": patch_c,
+                    "zero_hallucination_rate_pct": round(pass_c * 100.0 / total_c, 2) if total_c > 0 else 100.0,
+                },
+                "items": items,
+            }
+        finally:
+            conn.close()
 
     def record_admin_audit(
         self,
@@ -440,124 +524,14 @@ class AdminAnalyticsService:
     def verify_admin_token(self, token: Optional[str]) -> bool:
         if not token:
             return False
-        raw = token.replace("Bearer ", "").strip()
-        parts = raw.split(":")
-        if len(parts) != 3:
-            return False
-        user, exp_str, sig = parts
-        try:
-            if int(exp_str) < int(time.time()):
-                return False
-        except ValueError:
-            return False
-        expected = hmac.new(
-            ADMIN_TOKEN_SECRET.encode("utf-8"),
-            f"{user}:{exp_str}".encode("utf-8"),
-            hashlib.sha256,
-        ).hexdigest()
-        return hmac.compare_digest(sig, expected)
+        from app.core.security import decode_access_token, extract_token_from_header
+
+        raw = extract_token_from_header(token)
+        payload = decode_access_token(raw or "")
+        return bool(payload and payload.get("role") in ("super_admin", "admin", "tenant_admin"))
 
     # ==========================================================================
-    # 2. 全平台导购权限校验（彻底废除店铺品类隔离，全平台全品类 100% 放行）
-    # ==========================================================================
-    def check_tenant_category_access(
-        self,
-        tenant_id: Optional[str] = None,
-        sub_category: Optional[str] = None,
-    ) -> Tuple[bool, Optional[str], Dict[str, Any]]:
-        """全平台统一电商导购：对标淘宝千问，所有品类全局开放，绝无店铺隔离拦截。"""
-        return (
-            True,
-            None,
-            {
-                "tenant_id": "platform_huigou",
-                "tenant_name": "惠购官方自营全品类",
-                "status": "active",
-                "allowed_categories": ["3c", "apparel", "beauty"],
-            },
-        )
-
-    def list_tenants(self) -> List[Dict[str, Any]]:
-        """向后兼容返回单一官方自营平台配置，废除多店铺概念。"""
-        conn = self._connect()
-        try:
-            cur = conn.cursor()
-            cur.execute(
-                """
-                SELECT
-                    COUNT(DISTINCT session_id) AS session_count,
-                    COUNT(*) AS message_count,
-                    COUNT(DISTINCT client_ip) AS unique_ips,
-                    COALESCE(SUM(total_tokens), 0) AS total_tokens,
-                    SUM(CASE WHEN feedback_rating = 'like' THEN 1 ELSE 0 END) AS likes,
-                    SUM(CASE WHEN feedback_rating = 'dislike' THEN 1 ELSE 0 END) AS dislikes
-                FROM chat_audit_logs
-                """
-            )
-            stat = dict(cur.fetchone() or {})
-            likes = int(stat.get("likes") or 0)
-            dislikes = int(stat.get("dislikes") or 0)
-            fb_total = likes + dislikes
-            sat_rate = round(likes * 100.0 / fb_total, 1) if fb_total > 0 else 100.0
-            return [
-                {
-                    "tenant_id": "platform_huigou",
-                    "name": "惠购官方直营商城",
-                    "tenant_name": "惠购官方直营商城",
-                    "brand_badge": "官方自营全品类",
-                    "brand_subtitle": "官方自营全品类",
-                    "app_key": "ak_live_huigou_official_unified",
-                    "allowed_categories": ["3c", "apparel", "beauty"],
-                    "allowed_category_labels": ["3C数码配件", "服装穿搭", "美妆个护"],
-                    "rate_limit_rpm": 300,
-                    "rpm_limit": 300,
-                    "daily_token_quota": 10000000,
-                    "welcome_message": "您好！我是惠购官方首席选品顾问，支持 3C 数码、服装穿搭、美妆个护全品类精准选品，以及订单物流查询与 15 天保价核验。",
-                    "theme_accent": "#6366f1",
-                    "status": "active",
-                    "created_at": "2026-10-01T00:00:00Z",
-                    "updated_at": datetime.now(timezone.utc).isoformat(),
-                    "stats": {
-                        "session_count": int(stat.get("session_count") or 0),
-                        "message_count": int(stat.get("message_count") or 0),
-                        "unique_ips": int(stat.get("unique_ips") or 0),
-                        "total_tokens": int(stat.get("total_tokens") or 0),
-                        "quota_usage_pct": round(
-                            int(stat.get("total_tokens") or 0) * 100.0 / 10000000, 2
-                        ),
-                        "likes": likes,
-                        "dislikes": dislikes,
-                        "satisfaction_rate_pct": sat_rate,
-                    },
-                }
-            ]
-        finally:
-            conn.close()
-
-    def get_tenant(self, tenant_id: str) -> Optional[Dict[str, Any]]:
-        tenants = self.list_tenants()
-        return tenants[0] if tenants else None
-
-    def create_or_update_tenant(self, payload: Dict[str, Any]) -> Dict[str, Any]:
-        return self.list_tenants()[0]
-
-    def rotate_tenant_app_key(self, tenant_id: str, operator_id: str = "admin", client_ip: str = "127.0.0.1") -> Dict[str, Any]:
-        tenant = self.list_tenants()[0]
-        try:
-            self.record_admin_audit(
-                operator_id=operator_id,
-                action="tenant:rotate_key",
-                resource_type="tenant",
-                resource_id=tenant_id,
-                client_ip=client_ip,
-                diff_snapshot={"tenant_id": tenant_id, "action": "rotate_app_key"},
-            )
-        except Exception:
-            pass
-        return tenant
-
-    # ==========================================================================
-    # 3. 真实对话流 Trace 录入与好差评接口
+    # 2. 真实对话流 Trace 录入与好差评接口
     # ==========================================================================
     def record_chat_turn(
         self,
@@ -860,7 +834,7 @@ class AdminAnalyticsService:
             alignment_pct = round(aligned_turns * 100.0 / total_msgs, 1) if total_msgs > 0 else 100.0
 
             summary_dict = {
-                "total_tenants": 1,
+                "platform": "惠购全平台官方自营",
                 "total_sessions": int(agg.get("total_sessions") or 0),
                 "total_messages": total_msgs,
                 "total_requests": total_msgs,
@@ -886,7 +860,6 @@ class AdminAnalyticsService:
                 "intent_distribution": intent_dist,
                 "top_active_ips": top_ips,
                 "top_ips": top_ips,
-                "tenants": self.list_tenants(),
             }
         finally:
             conn.close()
@@ -1252,18 +1225,6 @@ class AdminAnalyticsService:
             )
             daily_tokens = [dict(r) for r in cur.fetchall()]
 
-            by_tenant = [
-                {
-                    "tenant_id": "platform_huigou",
-                    "request_count": total_turns,
-                    "unique_ips": len(set(d.get("client_ip") for d in self.list_audit_logs().get("items", []))),
-                    "static_tokens": static_tok,
-                    "dynamic_tokens": dyn_tok,
-                    "completion_tokens": comp_tok,
-                    "total_tokens": tot_tok,
-                }
-            ]
-
             return {
                 "summary": {
                     "total_turns": total_turns,
@@ -1280,7 +1241,6 @@ class AdminAnalyticsService:
                     "estimated_cost_savings_pct": round(static_tok * 0.9 * 100.0 / prompt_tok, 2) if total_turns > 0 else 0.0,
                 },
                 "daily_tokens": daily_tokens,
-                "tenant_breakdown": by_tenant,
             }
         finally:
             conn.close()
@@ -1633,14 +1593,10 @@ class AdminAnalyticsService:
     # 8. 自动化评测基准题库、质检标注与双写镜像持久化
     # ==========================================================================
     def _ensure_eval_benchmark_seeded(self) -> None:
-        """从官方基准题库与黄金案例沉淀工作台自动初始化 eval_benchmark_cases 标杆用例。"""
+        """从官方基准题库与黄金案例沉淀工作台增量同步 eval_benchmark_cases 标杆用例。"""
         conn = self._connect()
         try:
             cur = conn.cursor()
-            count = cur.execute("SELECT COUNT(*) FROM eval_benchmark_cases").fetchone()[0]
-            if count > 0:
-                return
-
             now_str = datetime.now(timezone.utc).isoformat()
             bench_path = DATA_DIR / "eval_benchmark_50queries.json"
             multiturn_path = DATA_DIR / "eval_benchmark_multiturn_sessions.json"
@@ -1693,7 +1649,7 @@ class AdminAnalyticsService:
 
                     cur.execute(
                         """
-                        INSERT INTO eval_benchmark_cases (
+                        INSERT OR IGNORE INTO eval_benchmark_cases (
                             case_id, case_type, scenario_group, query_text,
                             expected_intent, expected_constraint_status, expected_skus,
                             hard_constraints, standard_response, audit_status,
@@ -1734,7 +1690,7 @@ class AdminAnalyticsService:
                         std_resp = f"第 {tid} 轮交互：承接上下文锁定【{sub_cat}】，严格执行无漂移推荐与规则校验。"
                         cur.execute(
                             """
-                            INSERT INTO eval_benchmark_cases (
+                            INSERT OR IGNORE INTO eval_benchmark_cases (
                                 case_id, case_type, scenario_group, query_text,
                                 expected_intent, expected_constraint_status, expected_skus,
                                 hard_constraints, standard_response, audit_status,
@@ -2017,23 +1973,34 @@ class AdminAnalyticsService:
             conn.close()
 
     def trigger_eval_run(self, mode: str = "sandbox", scenario_filter: Optional[str] = None) -> str:
-        """后台异步启动全量评测任务，返回 task_id。"""
-        task_id = f"eval_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{secrets.token_hex(4)}"
-        task_record = {
-            "task_id": task_id,
-            "status": "running",
-            "mode": mode,
-            "scenario_filter": scenario_filter,
-            "progress_pct": 0,
-            "completed_queries": 0,
-            "total_queries": 50,
-            "current_scenario": "initializing",
-            "error": None,
-            "started_at": datetime.now(timezone.utc).isoformat(),
-            "completed_at": None,
-            "results_summary": None,
-        }
-        _ACTIVE_EVAL_TASKS[task_id] = task_record
+        """后台异步启动全量评测任务，返回 task_id（单任务并发锁防资源耗尽）。"""
+        with _EVAL_TASK_LOCK:
+            for existing in _ACTIVE_EVAL_TASKS.values():
+                if existing.get("status") == "running":
+                    raise RuntimeError(f"已有评测任务 ({existing['task_id']}) 正在运行，请稍后再试")
+
+            # 限制历史评测记录字典上限，防止内存无限增长
+            if len(_ACTIVE_EVAL_TASKS) >= 20:
+                oldest_keys = list(_ACTIVE_EVAL_TASKS.keys())[:-19]
+                for k in oldest_keys:
+                    _ACTIVE_EVAL_TASKS.pop(k, None)
+
+            task_id = f"eval_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{secrets.token_hex(4)}"
+            task_record = {
+                "task_id": task_id,
+                "status": "running",
+                "mode": mode,
+                "scenario_filter": scenario_filter,
+                "progress_pct": 0,
+                "completed_queries": 0,
+                "total_queries": 50,
+                "current_scenario": "initializing",
+                "error": None,
+                "started_at": datetime.now(timezone.utc).isoformat(),
+                "completed_at": None,
+                "results_summary": None,
+            }
+            _ACTIVE_EVAL_TASKS[task_id] = task_record
 
         t = threading.Thread(target=_run_eval_task_worker, args=(task_id, mode, scenario_filter), daemon=True)
         t.start()
@@ -2049,6 +2016,7 @@ class AdminAnalyticsService:
         return _ACTIVE_EVAL_TASKS.get(task_id)
 
 
+_EVAL_TASK_LOCK = threading.Lock()
 _ACTIVE_EVAL_TASKS: Dict[str, Dict[str, Any]] = {}
 
 
@@ -2064,9 +2032,9 @@ def _run_eval_task_worker(task_id: str, mode: str, scenario_filter: Optional[str
         task["current_scenario"] = "running_single_turn_50queries"
         task["progress_pct"] = 15
 
-        # 1. 运行 50 题评测
+        # 1. 运行单轮基准评测
         bench_summary = runner.run_50query_benchmark()
-        task["completed_queries"] = 50
+        task["completed_queries"] = len(runner.queries)
         task["progress_pct"] = 50
 
         # 2. 运行多轮会话

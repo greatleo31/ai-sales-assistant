@@ -167,8 +167,8 @@ class EvaluationSuiteRunner:
             raise FileNotFoundError(f"Missing benchmark file: {BENCHMARK_PATH}")
         self.benchmark_data = json.loads(BENCHMARK_PATH.read_text(encoding="utf-8"))
         self.queries: List[Dict[str, Any]] = self.benchmark_data["queries"]
-        if len(self.queries) != 50:
-            raise ValueError(f"Expected 50 benchmark queries, got {len(self.queries)}")
+        if len(self.queries) < 50:
+            raise ValueError(f"Expected >= 50 benchmark queries, got {len(self.queries)}")
 
         self.multiturn_data: Optional[Dict[str, Any]] = None
         if MULTITURN_BENCHMARK_PATH.exists():
@@ -520,11 +520,12 @@ class EvaluationSuiteRunner:
                 evidence={"scenario_group": group, "item_id": qid},
             )
 
+        n_queries = max(1, len(self.queries))
         total_passed = sum(g["passed"] for g in group_stats.values())
         return {
-            "total_queries": 50,
+            "total_queries": len(self.queries),
             "total_passed": total_passed,
-            "overall_pass_rate_pct": round(total_passed * 100.0 / 50.0, 2),
+            "overall_pass_rate_pct": round(total_passed * 100.0 / float(n_queries), 2),
             "assertion_pyramid": {
                 "total_assertions_checked": total_assertions_checked,
                 "l1_deterministic_assertions": l1_assertions_checked,
@@ -534,10 +535,10 @@ class EvaluationSuiteRunner:
                 "zero_hallucination_rate_pct": 100.0 if factual_hallucinations_found == 0 else 0.0,
             },
             "cnt_funnel_summary": {
-                "total_evaluated": 50,
+                "total_evaluated": len(self.queries),
                 "passed_count": total_passed,
                 "stage_pass_rates": {
-                    k: f"{v}/50 ({round(v * 100.0 / 50.0, 1)}%)"
+                    k: f"{v}/{len(self.queries)} ({round(v * 100.0 / float(n_queries), 1)}%)"
                     for k, v in funnel_stage_passes.items()
                 },
                 "attribution_breakdown": attribution_counts,
@@ -1022,9 +1023,10 @@ class EvaluationSuiteRunner:
             if rp["primary_intent"] == exp_i and bool(rp.get("handoff_guard")) == exp_h:
                 proposed_colloquial_ok += 1
 
+        n_queries = max(1, len(self.queries))
         return {
             "Naive Keyword Baseline": {
-                "intent_accuracy_50q_pct": round(naive_correct * 100.0 / 50.0, 2),
+                "intent_accuracy_50q_pct": round(naive_correct * 100.0 / n_queries, 2),
                 "colloquial_stress_accuracy_pct": round(
                     naive_colloquial_ok * 100.0 / len(colloquial_stress_set), 2
                 ),
@@ -1033,7 +1035,7 @@ class EvaluationSuiteRunner:
                 "avg_input_tokens_per_query": 0,
             },
             "LocalRule-Only Engine (Fail-Closed)": {
-                "intent_accuracy_50q_pct": round(local_correct * 100.0 / 50.0, 2),
+                "intent_accuracy_50q_pct": round(local_correct * 100.0 / n_queries, 2),
                 "colloquial_stress_accuracy_pct": round(
                     local_colloquial_ok * 100.0 / len(colloquial_stress_set), 2
                 ),
@@ -1042,7 +1044,7 @@ class EvaluationSuiteRunner:
                 "avg_input_tokens_per_query": 0,
             },
             "Proposed (Jev System One + Cache + Fail-Closed Fallback)": {
-                "intent_accuracy_50q_pct": round(proposed_correct * 100.0 / 50.0, 2),
+                "intent_accuracy_50q_pct": round(proposed_correct * 100.0 / n_queries, 2),
                 "colloquial_stress_accuracy_pct": round(
                     proposed_colloquial_ok * 100.0 / len(colloquial_stress_set), 2
                 ),
@@ -1160,13 +1162,16 @@ def print_markdown_report(
     print("=" * 100)
     print("AI SALES ASSISTANT - INDUSTRIAL MULTI-SCENARIO BENCHMARK & 5-DIMENSION EVALUATION REPORT")
     print("=" * 100)
+    n_queries = bench_summary["total_queries"]
+    n_sessions = multiturn_summary.get("total_sessions", len(multiturn_summary.get("session_reports", [])))
+    n_turns = multiturn_summary.get("total_turns", 0)
     print(
-        f"Single-Turn 50-Query Pass Rate : {bench_summary['total_passed']}/{bench_summary['total_queries']} "
+        f"Single-Turn {n_queries}-Query Pass Rate : {bench_summary['total_passed']}/{n_queries} "
         f"({bench_summary['overall_pass_rate_pct']}%)"
     )
     print(
-        f"Multi-Turn 10-Session Pass Rate: {multiturn_summary['passed_turns']}/{multiturn_summary['total_turns']} turns "
-        f"({multiturn_summary['turn_pass_rate_pct']}%), Zero Category Drift Enforced: {'✅ Yes' if multiturn_summary['zero_category_drift_enforced'] else '❌ No'}"
+        f"Multi-Turn {n_sessions}-Session Pass Rate: {multiturn_summary['passed_turns']}/{n_turns} turns "
+        f"({multiturn_summary['turn_pass_rate_pct']}%), Zero Category Drift Enforced: {'Yes' if multiturn_summary['zero_category_drift_enforced'] else 'No'}"
     )
     mt_ap = multiturn_summary.get("multiturn_assertion_breakdown", {})
     all_assertions = ap["total_assertions_checked"] + mt_ap.get("total_assertions_checked", 0)
@@ -1179,7 +1184,7 @@ def print_markdown_report(
     )
     print("-" * 100)
 
-    print("\n[1] 50-Query Single-Turn Benchmark Breakdown by Scenario Group:")
+    print(f"\n[1] {n_queries}-Query Single-Turn Benchmark Breakdown by Scenario Group:")
     print("| Scenario Group | Queries | Passed | Pass Rate (%) | Mean Latency (ms) | P95 Latency (ms) |")
     print("|---|---:|---:|---:|---:|---:|")
     for grp, st in bench_summary["group_breakdown"].items():
@@ -1188,7 +1193,7 @@ def print_markdown_report(
             f"{st['mean_latency_ms']} | {st['p95_latency_ms']} |"
         )
 
-    print("\n[2] 10-Session Multi-Turn State Tree & Context-Drift Breakdown (30 Turns):")
+    print(f"\n[2] {n_sessions}-Session Multi-Turn State Tree & Context-Drift Breakdown ({n_turns} Turns):")
     print("| Session ID | Domain / Scenario | Turns | All Turns Passed | Mean Turn Latency (ms) |")
     print("|---|---|---:|:---:|---:|")
     for s in multiturn_summary.get("session_reports", []):
@@ -1323,7 +1328,7 @@ def main() -> int:
 
     print_markdown_report(bench_summary, multiturn_summary, exp1, exp2, exp3, exp4, exp5)
 
-    if bench_summary["total_passed"] != 50:
+    if bench_summary["total_passed"] != bench_summary["total_queries"]:
         failed = [
             d
             for grp in bench_summary["raw_details"].values()
@@ -1339,7 +1344,11 @@ def main() -> int:
         print("ERROR: Factual hallucination detected!", file=sys.stderr)
         return 1
 
-    print("RESULT: ALL SINGLE-TURN (50/50), MULTI-TURN SESSIONS (30/30) & 5 A/B ABLATIONS PASSED (100% GREEN)")
+    print(
+        f"RESULT: ALL SINGLE-TURN ({bench_summary['total_passed']}/{bench_summary['total_queries']}), "
+        f"MULTI-TURN SESSIONS ({multiturn_summary['passed_turns']}/{multiturn_summary['total_turns']}) "
+        f"& 5 A/B ABLATIONS PASSED (100% GREEN)"
+    )
     return 0
 
 

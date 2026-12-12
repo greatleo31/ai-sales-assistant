@@ -27,10 +27,7 @@
       "price_guarantee_15d_eligible": false,
       "price_guarantee_15d_reason_code": "NO_PRICE_DROP",
       "price_diff_amount": 0.0
-    },
-    "buyer_credit_score": 80.0,
-    "sensor_shock_g": 3.0,
-    "issue_type": "intercept_request"
+    }
   },
   {
     "order_id": "ORD-20261001-002",
@@ -60,11 +57,7 @@
       "price_guarantee_15d_eligible": false,
       "price_guarantee_15d_reason_code": "NO_PRICE_DROP",
       "price_diff_amount": 0.0
-    },
-    "buyer_credit_score": 95.0,
-    "sensor_shock_g": 1.0,
-    "defect_confidence": 0.0,
-    "issue_type": "standard_7d_return"
+    }
   },
   {
     "order_id": "ORD-20261001-003",
@@ -94,10 +87,7 @@
       "price_guarantee_15d_eligible": false,
       "price_guarantee_15d_reason_code": "NO_PRICE_DROP",
       "price_diff_amount": 0.0
-    },
-    "buyer_credit_score": 85.0,
-    "sensor_shock_g": 1.5,
-    "defect_confidence": 0.0
+    }
   },
   {
     "order_id": "ORD-20261001-004",
@@ -127,11 +117,7 @@
       "price_guarantee_15d_eligible": false,
       "price_guarantee_15d_reason_code": "NO_PRICE_DROP",
       "price_diff_amount": 0.0
-    },
-    "buyer_credit_score": 42.0,
-    "sensor_shock_g": 2.0,
-    "defect_confidence": 0.1,
-    "issue_type": "expired_opened_return"
+    }
   },
   {
     "order_id": "ORD-20261001-005",
@@ -161,12 +147,7 @@
       "price_guarantee_15d_eligible": false,
       "price_guarantee_15d_reason_code": "NO_PRICE_DROP",
       "price_diff_amount": 0.0
-    },
-    "buyer_credit_score": 88.0,
-    "sensor_shock_g": 1.5,
-    "defect_confidence": 0.85,
-    "defect_kind": "internal_circuit",
-    "issue_type": "performance_failure"
+    }
   },
   {
     "order_id": "ORD-20261001-006",
@@ -196,11 +177,7 @@
       "price_guarantee_15d_eligible": false,
       "price_guarantee_15d_reason_code": "NO_PRICE_DROP",
       "price_diff_amount": 0.0
-    },
-    "buyer_credit_score": 92.0,
-    "sensor_shock_g": 1.2,
-    "defect_confidence": 0.0,
-    "issue_type": "marginal_overdue_return"
+    }
   },
   {
     "order_id": "ORD-20261001-007",
@@ -230,10 +207,7 @@
       "price_guarantee_15d_eligible": false,
       "price_guarantee_15d_reason_code": "NO_PRICE_DROP",
       "price_diff_amount": 0.0
-    },
-    "buyer_credit_score": 85.0,
-    "sensor_shock_g": 1.5,
-    "defect_confidence": 0.0
+    }
   },
   {
     "order_id": "ORD-20261001-008",
@@ -263,10 +237,7 @@
       "price_guarantee_15d_eligible": true,
       "price_guarantee_15d_reason_code": "ELIGIBLE",
       "price_diff_amount": 40.0
-    },
-    "buyer_credit_score": 85.0,
-    "sensor_shock_g": 1.5,
-    "defect_confidence": 0.0
+    }
   },
   {
     "order_id": "ORD-20261001-009",
@@ -296,10 +267,7 @@
       "price_guarantee_15d_eligible": true,
       "price_guarantee_15d_reason_code": "ELIGIBLE",
       "price_diff_amount": 130.0
-    },
-    "buyer_credit_score": 85.0,
-    "sensor_shock_g": 1.5,
-    "defect_confidence": 0.0
+    }
   },
   {
     "order_id": "ORD-20261001-010",
@@ -329,9 +297,306 @@
       "price_guarantee_15d_eligible": false,
       "price_guarantee_15d_reason_code": "WINDOW_EXPIRED_15D",
       "price_diff_amount": 0.0
-    },
-    "buyer_credit_score": 85.0,
-    "sensor_shock_g": 1.5,
-    "defect_confidence": 0.0
+    }
+  },
+  {
+    "order_id": "ORD-20261001-011",
+    "scenario_tag": "already_refunded_anti_double_dipping",
+    "user_id": "U1002",
+    "sku_id": "SKU-3C-031",
+    "sku_title": "佳明 Forerunner 活力运动智能手表 14天超长续航 5ATM 游泳防水",
+    "pay_amount": 599.0,
+    "order_status": "refunded",
+    "is_opened": false,
+    "has_price_guarantee": true,
+    "has_freight_insurance": true,
+    "rule_version": "v2026.10",
+    "logistics_company": "顺丰速运",
+    "tracking_number": "SF142857011",
+    "latest_logistics_event": "【已签收】后发起退款成功，资金已原路退回",
+    "reference_time": "2026-10-10T12:00:00+08:00",
+    "created_offset_hours": -120.0,
+    "paid_offset_hours": -119.5,
+    "signed_offset_hours": -100.0,
+    "created_at": "2026-10-05T12:00:00+08:00",
+    "paid_at": "2026-10-05T12:30:00+08:00",
+    "signed_at": "2026-10-06T08:00:00+08:00",
+    "expected_eligibility": {
+      "return_7d_eligible": false,
+      "return_7d_reason_code": "ALREADY_REFUNDED",
+      "price_guarantee_15d_eligible": false,
+      "price_guarantee_15d_reason_code": "ALREADY_REFUNDED",
+      "price_diff_amount": 0.0
+    }
+  },
+  {
+    "order_id": "ORD-20261001-012",
+    "scenario_tag": "smart_watch_delivered_both_eligible",
+    "user_id": "U1002",
+    "sku_id": "SKU-3C-031",
+    "sku_title": "佳明 Forerunner 活力运动智能手表 14天超长续航 5ATM 游泳防水",
+    "pay_amount": 599.0,
+    "order_status": "delivered",
+    "is_opened": false,
+    "has_price_guarantee": true,
+    "has_freight_insurance": true,
+    "rule_version": "v2026.10",
+    "logistics_company": "顺丰速运",
+    "tracking_number": "SF142857012",
+    "latest_logistics_event": "【已签收】本人签收",
+    "reference_time": "2026-10-10T12:00:00+08:00",
+    "created_offset_hours": -48.0,
+    "paid_offset_hours": -47.0,
+    "signed_offset_hours": -24.0,
+    "created_at": "2026-10-08T12:00:00+08:00",
+    "paid_at": "2026-10-08T13:00:00+08:00",
+    "signed_at": "2026-10-09T12:00:00+08:00",
+    "expected_eligibility": {
+      "return_7d_eligible": true,
+      "return_7d_reason_code": "ELIGIBLE",
+      "price_guarantee_15d_eligible": true,
+      "price_guarantee_15d_reason_code": "ELIGIBLE",
+      "price_diff_amount": 100.0
+    }
+  },
+  {
+    "order_id": "ORD-20261001-013",
+    "scenario_tag": "wireless_mouse_opened_pg_eligible",
+    "user_id": "U1003",
+    "sku_id": "SKU-3C-038",
+    "sku_title": "VGN 蜻蜓 F1 青春版轻量化游戏鼠标 三模无线 12000DPI 55g",
+    "pay_amount": 149.0,
+    "order_status": "delivered",
+    "is_opened": true,
+    "has_price_guarantee": true,
+    "has_freight_insurance": true,
+    "rule_version": "v2026.10",
+    "logistics_company": "中通快递",
+    "tracking_number": "ZT889900013",
+    "latest_logistics_event": "【已签收】快递柜签收",
+    "reference_time": "2026-10-10T12:00:00+08:00",
+    "created_offset_hours": -130.0,
+    "paid_offset_hours": -129.0,
+    "signed_offset_hours": -96.0,
+    "created_at": "2026-10-05T02:00:00+08:00",
+    "paid_at": "2026-10-05T03:00:00+08:00",
+    "signed_at": "2026-10-06T12:00:00+08:00",
+    "expected_eligibility": {
+      "return_7d_eligible": false,
+      "return_7d_reason_code": "OPENED_NOT_ALLOWED",
+      "price_guarantee_15d_eligible": true,
+      "price_guarantee_15d_reason_code": "ELIGIBLE",
+      "price_diff_amount": 40.0
+    }
+  },
+  {
+    "order_id": "ORD-20261001-014",
+    "scenario_tag": "sun_clothing_shipped_unsigned_pg_drop",
+    "user_id": "U1003",
+    "sku_id": "SKU-APP-021",
+    "sku_title": "蕉下 轻薄原纱冰丝户外防晒服 UPF100+ 遮全脸帽檐 115g",
+    "pay_amount": 199.0,
+    "order_status": "shipped",
+    "is_opened": false,
+    "has_price_guarantee": true,
+    "has_freight_insurance": true,
+    "rule_version": "v2026.10",
+    "logistics_company": "圆通速递",
+    "tracking_number": "YT667788014",
+    "latest_logistics_event": "【上海市】正在派送中",
+    "reference_time": "2026-10-10T12:00:00+08:00",
+    "created_offset_hours": -36.0,
+    "paid_offset_hours": -35.0,
+    "signed_offset_hours": null,
+    "created_at": "2026-10-09T00:00:00+08:00",
+    "paid_at": "2026-10-09T01:00:00+08:00",
+    "signed_at": null,
+    "expected_eligibility": {
+      "return_7d_eligible": false,
+      "return_7d_reason_code": "NOT_SIGNED_YET",
+      "price_guarantee_15d_eligible": true,
+      "price_guarantee_15d_reason_code": "ELIGIBLE",
+      "price_diff_amount": 40.0
+    }
+  },
+  {
+    "order_id": "ORD-20261001-015",
+    "scenario_tag": "toner_no_price_guarantee_tag",
+    "user_id": "U1004",
+    "sku_id": "SKU-BEA-017",
+    "sku_title": "玉泽 屏障修护神经酰胺精华水 200ml 干敏肌湿敷保湿柔肤水",
+    "pay_amount": 169.0,
+    "order_status": "delivered",
+    "is_opened": false,
+    "has_price_guarantee": false,
+    "has_freight_insurance": true,
+    "rule_version": "v2026.10",
+    "logistics_company": "京东物流",
+    "tracking_number": "JD990011015",
+    "latest_logistics_event": "【已签收】门卫签收",
+    "reference_time": "2026-10-10T12:00:00+08:00",
+    "created_offset_hours": -80.0,
+    "paid_offset_hours": -79.5,
+    "signed_offset_hours": -50.0,
+    "created_at": "2026-10-07T04:00:00+08:00",
+    "paid_at": "2026-10-07T04:30:00+08:00",
+    "signed_at": "2026-10-08T10:00:00+08:00",
+    "expected_eligibility": {
+      "return_7d_eligible": true,
+      "return_7d_reason_code": "ELIGIBLE",
+      "price_guarantee_15d_eligible": false,
+      "price_guarantee_15d_reason_code": "NO_PRICE_GUARANTEE_TAG",
+      "price_diff_amount": 0.0
+    }
+  },
+  {
+    "order_id": "ORD-20261001-016",
+    "scenario_tag": "bone_conduction_expired_7d_unopened",
+    "user_id": "U1004",
+    "sku_id": "SKU-3C-026",
+    "sku_title": "Zurmek Ralun Pro 骨传导游泳耳机 SR-210",
+    "pay_amount": 1098.0,
+    "order_status": "delivered",
+    "is_opened": false,
+    "has_price_guarantee": true,
+    "has_freight_insurance": true,
+    "rule_version": "v2026.10",
+    "logistics_company": "顺丰速运",
+    "tracking_number": "SF142857016",
+    "latest_logistics_event": "【已签收】本人签收",
+    "reference_time": "2026-10-10T12:00:00+08:00",
+    "created_offset_hours": -220.0,
+    "paid_offset_hours": -219.5,
+    "signed_offset_hours": -180.0,
+    "created_at": "2026-10-01T08:00:00+08:00",
+    "paid_at": "2026-10-01T08:30:00+08:00",
+    "signed_at": "2026-10-03T00:00:00+08:00",
+    "expected_eligibility": {
+      "return_7d_eligible": false,
+      "return_7d_reason_code": "WINDOW_EXPIRED_7D",
+      "price_guarantee_15d_eligible": false,
+      "price_guarantee_15d_reason_code": "NO_PRICE_DROP",
+      "price_diff_amount": 0.0
+    }
+  },
+  {
+    "order_id": "ORD-20261001-017",
+    "scenario_tag": "hoodie_delivered_48h_unopened",
+    "user_id": "U1005",
+    "sku_id": "SKU-APP-029",
+    "sku_title": "蕉内 热皮501++ 420g/㎡ 抗起球加绒套头连帽卫衣",
+    "pay_amount": 229.0,
+    "order_status": "delivered",
+    "is_opened": false,
+    "has_price_guarantee": true,
+    "has_freight_insurance": true,
+    "rule_version": "v2026.10",
+    "logistics_company": "申通快递",
+    "tracking_number": "ST556677017",
+    "latest_logistics_event": "【已签收】驿站签收",
+    "reference_time": "2026-10-10T12:00:00+08:00",
+    "created_offset_hours": -90.0,
+    "paid_offset_hours": -89.5,
+    "signed_offset_hours": -48.0,
+    "created_at": "2026-10-06T18:00:00+08:00",
+    "paid_at": "2026-10-06T18:30:00+08:00",
+    "signed_at": "2026-10-08T12:00:00+08:00",
+    "expected_eligibility": {
+      "return_7d_eligible": true,
+      "return_7d_reason_code": "ELIGIBLE",
+      "price_guarantee_15d_eligible": false,
+      "price_guarantee_15d_reason_code": "NO_PRICE_DROP",
+      "price_diff_amount": 0.0
+    }
+  },
+  {
+    "order_id": "ORD-20261001-018",
+    "scenario_tag": "b5_serum_pending_price_drop",
+    "user_id": "U1005",
+    "sku_id": "SKU-BEA-028",
+    "sku_title": "修丽可 加强版B5玻尿酸高浓保湿精华 50ml 院线退红维稳液",
+    "pay_amount": 299.0,
+    "order_status": "pending",
+    "is_opened": false,
+    "has_price_guarantee": true,
+    "has_freight_insurance": true,
+    "rule_version": "v2026.10",
+    "logistics_company": "待揽收",
+    "tracking_number": null,
+    "latest_logistics_event": "保税仓拣货打包完成待发出",
+    "reference_time": "2026-10-10T12:00:00+08:00",
+    "created_offset_hours": -12.0,
+    "paid_offset_hours": -11.5,
+    "signed_offset_hours": null,
+    "created_at": "2026-10-10T00:00:00+08:00",
+    "paid_at": "2026-10-10T00:30:00+08:00",
+    "signed_at": null,
+    "expected_eligibility": {
+      "return_7d_eligible": false,
+      "return_7d_reason_code": "NOT_SIGNED_YET",
+      "price_guarantee_15d_eligible": true,
+      "price_guarantee_15d_reason_code": "ELIGIBLE",
+      "price_diff_amount": 60.0
+    }
+  },
+  {
+    "order_id": "ORD-20261001-019",
+    "scenario_tag": "power_bank_pg_350h_eligible",
+    "user_id": "U1006",
+    "sku_id": "SKU-3C-047",
+    "sku_title": "安克 Prime 100W 双向极速数显充电宝 20000mAh 笔记本应急 245g",
+    "pay_amount": 199.0,
+    "order_status": "delivered",
+    "is_opened": true,
+    "has_price_guarantee": true,
+    "has_freight_insurance": false,
+    "rule_version": "v2026.10",
+    "logistics_company": "顺丰速运",
+    "tracking_number": "SF142857019",
+    "latest_logistics_event": "【已签收】本人签收",
+    "reference_time": "2026-10-10T12:00:00+08:00",
+    "created_offset_hours": -390.0,
+    "paid_offset_hours": -389.0,
+    "signed_offset_hours": -350.0,
+    "created_at": "2026-09-24T06:00:00+08:00",
+    "paid_at": "2026-09-24T07:00:00+08:00",
+    "signed_at": "2026-09-25T22:00:00+08:00",
+    "expected_eligibility": {
+      "return_7d_eligible": false,
+      "return_7d_reason_code": "EXPIRED_AND_OPENED",
+      "price_guarantee_15d_eligible": true,
+      "price_guarantee_15d_reason_code": "ELIGIBLE",
+      "price_diff_amount": 50.0
+    }
+  },
+  {
+    "order_id": "ORD-20261001-020",
+    "scenario_tag": "sunscreen_delivered_10h_eligible",
+    "user_id": "U1006",
+    "sku_id": "SKU-BEA-026",
+    "sku_title": "安热沙 小金瓶户外防晒乳 SPF50+ PA++++ 75ml 高倍防水防汗",
+    "pay_amount": 91.0,
+    "order_status": "delivered",
+    "is_opened": false,
+    "has_price_guarantee": true,
+    "has_freight_insurance": true,
+    "rule_version": "v2026.10",
+    "logistics_company": "顺丰速运",
+    "tracking_number": "SF142857020",
+    "latest_logistics_event": "【已签收】公司前台代收",
+    "reference_time": "2026-10-10T12:00:00+08:00",
+    "created_offset_hours": -40.0,
+    "paid_offset_hours": -39.5,
+    "signed_offset_hours": -10.0,
+    "created_at": "2026-10-08T20:00:00+08:00",
+    "paid_at": "2026-10-08T20:30:00+08:00",
+    "signed_at": "2026-10-10T02:00:00+08:00",
+    "expected_eligibility": {
+      "return_7d_eligible": true,
+      "return_7d_reason_code": "ELIGIBLE",
+      "price_guarantee_15d_eligible": false,
+      "price_guarantee_15d_reason_code": "NO_PRICE_DROP",
+      "price_diff_amount": 0.0
+    }
   }
 ]

@@ -10,29 +10,80 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import re
+import secrets
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Optional, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 import jwt
-from fastapi import Header, HTTPException, Request, Security, status
+from fastapi import Header, HTTPException, Request, Response, Security, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.security.api_key import APIKeyHeader
 
 from app.config import settings
 
 # 基础常量
-JWT_SECRET = settings.jwt_secret
 JWT_ALGORITHM = settings.jwt_algorithm
 DEFAULT_EXPIRE_MINUTES = settings.jwt_expire_minutes
-ADMIN_LEGACY_SECRET = "ai-sales-assistant-admin-hmac-secret-2026"
+GUEST_SESSION_COOKIE_NAME = "huigou_guest_token"
+ALLOWED_IMAGE_MIMES = {"image/jpeg", "image/jpg", "image/png", "image/webp"}
+MAX_IMAGE_DECODED_BYTES = 4 * 1024 * 1024  # 4 MB
 
 # 安全依赖定义
 _bearer_security = HTTPBearer(auto_error=False)
 _api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
+
+
+def _get_jwt_secret() -> str:
+    return settings.jwt_secret
+
+
+def hash_password_pbkdf2(password: str, iterations: int = 260000) -> str:
+    """使用标准库 PBKDF2-HMAC-SHA256 生成加盐口令哈希。"""
+    salt = secrets.token_hex(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), bytes.fromhex(salt), iterations)
+    return f"pbkdf2_sha256${iterations}${salt}${dk.hex()}"
+
+
+def verify_password_pbkdf2(password: str, stored_hash: str) -> bool:
+    """常量时间校验 PBKDF2-HMAC-SHA256 口令哈希。"""
+    if not password or not stored_hash:
+        return False
+    parts = stored_hash.strip().split("$")
+    if len(parts) != 4 or parts[0] != "pbkdf2_sha256":
+        return False
+    try:
+        iterations = int(parts[1])
+        salt_bytes = bytes.fromhex(parts[2])
+        expected_hex = parts[3]
+        dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt_bytes, iterations)
+        return hmac.compare_digest(dk.hex(), expected_hex)
+    except Exception:
+        return False
+
+
+def verify_admin_credentials(username: str, password: str) -> bool:
+    """
+    校验管理员登录凭据（严格从环境变量读取，禁止源码硬编码口令）：
+      - 优先校验 ADMIN_PASSWORD_HASH (PBKDF2-SHA256 加盐哈希)；
+      - 仅当未配置哈希且显式配置了 ADMIN_PASSWORD 时回退常量时间比对；
+      - 未配置任何管理员账号/口令时默认 Fail-Closed 拒绝登录。
+    """
+    configured_user = (settings.admin_username or "").strip()
+    if not configured_user or not username or not password:
+        return False
+    user_ok = hmac.compare_digest(username.strip(), configured_user)
+    if settings.admin_password_hash:
+        pass_ok = verify_password_pbkdf2(password, settings.admin_password_hash)
+    elif settings.admin_password:
+        pass_ok = hmac.compare_digest(password, settings.admin_password)
+    else:
+        pass_ok = False
+    return bool(user_ok and pass_ok)
 
 
 def create_access_token(
@@ -47,44 +98,137 @@ def create_access_token(
     else:
         expire = now + timedelta(minutes=DEFAULT_EXPIRE_MINUTES)
     to_encode.update({"iat": now, "exp": expire})
-    return jwt.encode(to_encode, JWT_SECRET, algorithm=JWT_ALGORITHM)
+    return jwt.encode(to_encode, _get_jwt_secret(), algorithm=JWT_ALGORITHM)
 
 
 def decode_access_token(token: str) -> Optional[Dict[str, Any]]:
-    """解码并校验 JWT 访问凭证；同时兼容 legacy 简单签名 token (admin:<exp>:<sig>)。"""
+    """解码并校验标准 JWT 访问凭证（已彻底废除不安全的硬编码 legacy 签名）。"""
     if not token or not isinstance(token, str):
         return None
-
-    # 1. 尝试标准 JWT 解码
     try:
-        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+        payload = jwt.decode(token, _get_jwt_secret(), algorithms=[JWT_ALGORITHM])
         return payload
     except (jwt.PyJWTError, Exception):
-        pass
+        return None
 
-    # 2. 兼容 legacy 简单哈希签名 Token (格式: admin:<exp>:<sig>)
-    parts = token.split(":")
-    if len(parts) == 3 and parts[0] == "admin":
-        try:
-            exp = int(parts[1])
-            if exp > time.time():
-                expected_sig = hmac.new(
-                    ADMIN_LEGACY_SECRET.encode("utf-8"),
-                    f"admin:{exp}".encode("utf-8"),
-                    hashlib.sha256,
-                ).hexdigest()
-                if hmac.compare_digest(parts[2], expected_sig):
-                    return {
-                        "sub": "admin",
-                        "username": "admin",
-                        "role": "super_admin",
-                        "tenant_id": "platform_huigou",
-                        "exp": exp,
-                    }
-        except Exception:
-            return None
 
+def create_guest_session_token(
+    session_id: str,
+    user_id: str,
+    session_ids: Optional[List[str]] = None,
+) -> str:
+    """签发 C 端访客签名会话凭证（绑定归属的 session_id 列表与 user_id，防 IDOR 越权）。"""
+    sids: List[str] = []
+    for s in (session_ids or []) + [session_id]:
+        s_clean = (s or "").strip()
+        if s_clean and s_clean not in sids:
+            sids.append(s_clean)
+    sids = sids[-12:]
+    return create_access_token(
+        {
+            "sub": user_id,
+            "user_id": user_id,
+            "session_id": session_id,
+            "session_ids": sids,
+            "role": "guest_customer",
+        },
+        expires_delta=timedelta(days=7),
+    )
+
+
+def decode_guest_session_token(request: Request) -> Optional[Dict[str, Any]]:
+    """从 HttpOnly Cookie 或 X-Guest-Token 请求头解码并验证 C 端访客凭证。"""
+    raw = request.cookies.get(GUEST_SESSION_COOKIE_NAME) or request.headers.get("X-Guest-Token")
+    if not raw:
+        return None
+    payload = decode_access_token(raw.strip())
+    if payload and payload.get("role") == "guest_customer":
+        return payload
     return None
+
+
+def set_guest_session_cookie(
+    response: Response,
+    session_id: str,
+    user_id: str,
+    request: Request,
+    session_ids: Optional[List[str]] = None,
+) -> str:
+    """在响应上写入 HttpOnly 签名访客会话 Cookie。"""
+    token = create_guest_session_token(session_id=session_id, user_id=user_id, session_ids=session_ids)
+    is_https = (
+        request.url.scheme == "https"
+        or (request.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower() == "https"
+    )
+    response.set_cookie(
+        key=GUEST_SESSION_COOKIE_NAME,
+        value=token,
+        max_age=86400 * 7,
+        httponly=True,
+        samesite="lax",
+        secure=is_https,
+        path="/api/v1",
+    )
+    return token
+
+
+def validate_uploaded_image_base64(image_base64: str) -> Tuple[str, str]:
+    """
+    严格校验用户上传图片（防 SVG XSS、恶意 MIME 与大文件 DoS）：
+      - 校验总字符串长度 <= settings.max_image_base64_chars；
+      - 严格 MIME 白名单（仅允许 jpeg/jpg/png/webp）；
+      - 校验解码后体积 <= 4MB 且文件头魔数与声明图片格式匹配。
+    返回 (mime_type, raw_base64)
+    """
+    raw_str = (image_base64 or "").strip()
+    if len(raw_str) > settings.max_image_base64_chars:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="上传图片超出最大大小限制（单张图片不超过 4MB）",
+        )
+    mime_type = "image/jpeg"
+    raw_b64 = raw_str
+    if raw_str.startswith("data:"):
+        header, sep, b64_part = raw_str.partition(",")
+        if not sep:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="图片 DataURL 格式非法",
+            )
+        m = re.match(r"^data:(image/[a-zA-Z0-9.+-]+);base64$", header.strip(), flags=re.IGNORECASE)
+        if not m:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="仅支持标准 base64 图片 DataURL",
+            )
+        mime_type = m.group(1).lower()
+        if mime_type not in ALLOWED_IMAGE_MIMES:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"不支持的图片格式 ({mime_type})，仅允许 JPEG / PNG / WebP",
+            )
+        raw_b64 = b64_part.strip()
+    try:
+        decoded = base64.b64decode(raw_b64, validate=True)
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="图片 Base64 编码非法",
+        )
+    if not decoded or len(decoded) > MAX_IMAGE_DECODED_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="图片解码体积非法或超过 4MB 上限",
+        )
+    is_jpeg = decoded.startswith(b"\xff\xd8\xff")
+    is_png = decoded.startswith(b"\x89PNG\r\n\x1a\n")
+    is_webp = len(decoded) >= 12 and decoded[:4] == b"RIFF" and decoded[8:12] == b"WEBP"
+    if not (is_jpeg or is_png or is_webp):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="图片二进制文件头校验失败，仅支持真实 JPEG / PNG / WebP 图片",
+        )
+    return mime_type, raw_b64
 
 
 def extract_token_from_header(auth_header: Optional[str]) -> Optional[str]:
@@ -108,29 +252,18 @@ async def get_current_admin(
       2. 校验 Authorization: Bearer <Token>（针对管理后台登录前端）；
       3. 均未提供或校验失败时，坚决抛出 HTTP 401 拦截。
     """
-    # 1. 检查 X-API-Key 请求头
+    # 1. 检查 X-API-Key 请求头（仅当环境变量配置了非空 ADMIN_API_KEY 时启用，且使用常量时间比较）
     effective_api_key = api_key or request.headers.get("X-API-Key")
     if effective_api_key and effective_api_key.strip():
         clean_key = effective_api_key.strip()
-        if clean_key == settings.admin_api_key:
+        configured_key = (settings.admin_api_key or "").strip()
+        if configured_key and hmac.compare_digest(clean_key, configured_key):
             return {
                 "sub": "admin_service",
-                "username": "admin",
+                "username": settings.admin_username or "admin",
                 "role": "super_admin",
                 "tenant_id": "platform_huigou",
                 "auth_type": "api_key",
-            }
-        # 允许租户 Key 访问
-        from app.services.admin_analytics_service import get_admin_analytics_service
-        analytics = get_admin_analytics_service()
-        tenant = analytics.get_tenant_by_app_key(clean_key)
-        if tenant:
-            return {
-                "sub": f"tenant:{tenant['tenant_id']}",
-                "username": tenant["name"],
-                "role": "tenant_admin",
-                "tenant_id": tenant["tenant_id"],
-                "auth_type": "tenant_key",
             }
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -176,11 +309,82 @@ async def get_current_admin(
 async def get_current_user_optional(
     request: Request,
 ) -> Optional[Dict[str, Any]]:
-    """C 端导购接口可选用户身份提取器（未登录返回 None，不强制阻断）。"""
+    """C 端或管理端可选已认证身份提取器（支持 Bearer JWT 或管理员 X-API-Key；未认证返回 None）。"""
+    api_key = request.headers.get("X-API-Key")
+    configured_key = (settings.admin_api_key or "").strip()
+    if api_key and configured_key and hmac.compare_digest(api_key.strip(), configured_key):
+        return {
+            "sub": "admin_service",
+            "username": settings.admin_username or "admin",
+            "role": "super_admin",
+            "tenant_id": "platform_huigou",
+            "auth_type": "api_key",
+        }
     raw_token = extract_token_from_header(request.headers.get("Authorization"))
     if raw_token:
         return decode_access_token(raw_token)
     return None
+
+
+async def is_authenticated_admin(request: Request) -> bool:
+    """判断当前请求是否携带有效管理员凭证（无论 require_admin_auth 开关如何，仅认真实凭证）。"""
+    user = await get_current_user_optional(request)
+    return bool(user and user.get("role") in ("super_admin", "admin", "tenant_admin"))
+
+
+async def verify_memory_session_access(request: Request, target_session_id: str) -> Dict[str, Any]:
+    """校验调用方对指定会话账本的访问/清除权限（防 IDOR 越权）。"""
+    auth_user = await get_current_user_optional(request)
+    if auth_user and auth_user.get("role") in ("super_admin", "admin", "tenant_admin"):
+        return auth_user
+    guest = decode_guest_session_token(request)
+    if guest:
+        allowed_sids = set(guest.get("session_ids") or [])
+        if guest.get("session_id"):
+            allowed_sids.add(str(guest.get("session_id")))
+        if target_session_id in allowed_sids:
+            return guest
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="权限拒绝：无权访问或清除其他会话的记忆账本",
+        )
+    if auth_user:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="权限拒绝：当前凭证无权操作该会话记忆",
+        )
+    raise HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="未授权访问：请通过有效会话凭证或管理员身份访问会话记忆",
+    )
+
+
+async def verify_memory_user_access(request: Request, target_user_id: str) -> Dict[str, Any]:
+    """校验调用方对指定用户长期偏好的访问/清除权限（防 IDOR 越权）。"""
+    auth_user = await get_current_user_optional(request)
+    if auth_user and auth_user.get("role") in ("super_admin", "admin", "tenant_admin"):
+        return auth_user
+    if auth_user:
+        uid = str(auth_user.get("user_id") or auth_user.get("sub") or "").strip()
+        if uid and hmac.compare_digest(uid, target_user_id.strip()):
+            return auth_user
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="权限拒绝：禁止跨用户读取或擦除他人长期偏好",
+        )
+    guest = decode_guest_session_token(request)
+    if guest:
+        guest_uid = str(guest.get("user_id") or guest.get("sub") or "").strip()
+        if guest_uid and hmac.compare_digest(guest_uid, target_user_id.strip()):
+            return guest
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="权限拒绝：禁止跨用户读取或擦除他人长期偏好",
+        )
+    raise HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="未授权访问：读取或擦除用户偏好需携带有效会话凭证",
+    )
 
 
 # ==============================================================================

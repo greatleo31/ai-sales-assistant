@@ -827,13 +827,179 @@ class MultimodalRAGEngine:
         self.sku_by_id: Dict[str, Dict[str, Any]] = {s["sku_id"]: s for s in self.catalog}
         self.bm25 = BM25Index(k1=1.5, b=0.75)
 
-        # 加载 60 SKU 的 halfvec(1024) 半精度量化向量
+        # 加载 110 SKU 的 halfvec(1024) 半精度量化向量
         self.sku_halfvecs: Dict[str, Tuple[float, ...]] = {}
         self.db_backend: str = "sqlite_halfvec_mirror"
         self._load_sku_halfvecs()
 
         # 加载本地 Query 向量持久化缓存
         self._query_vec_cache: Dict[str, List[float]] = self._load_query_vec_cache()
+        self._domain_kg: Any = None
+
+    def _get_kg(self) -> Any:
+        if self._domain_kg is None:
+            from app.reasoning.domain_kg import get_domain_kg
+
+            self._domain_kg = get_domain_kg()
+        return self._domain_kg
+
+    def _apply_kg_pre_reasoning(
+        self,
+        query: str,
+        extracted: Dict[str, Any],
+        enable_kg_reasoning: bool,
+    ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+        """将领域知识图谱的场景公理、机理禁忌与软特征推演融入检索约束，返回 (enriched_extracted, kg_context)。"""
+        enriched = dict(extracted)
+        enriched["excluded_sub_categories"] = list(extracted.get("excluded_sub_categories") or [])
+        enriched["excluded_specs"] = {
+            k: list(v) for k, v in (extracted.get("excluded_specs") or {}).items()
+        }
+        enriched["soft_constraints"] = list(extracted.get("soft_constraints") or [])
+        enriched["matched_sub_categories"] = list(extracted.get("matched_sub_categories") or [])
+
+        kg_ctx: Dict[str, Any] = {
+            "enabled": bool(enable_kg_reasoning),
+            "scene_hits": [],
+            "scene_labels": [],
+            "mechanisms": [],
+            "triple_paths": [],
+            "excluded_rules": [],
+        }
+        if not enable_kg_reasoning:
+            return enriched, kg_ctx
+
+        try:
+            kg = self._get_kg()
+            scene_hits = kg.extract_scene_hits(query, sub_category=enriched.get("sub_category"))
+        except Exception:
+            return enriched, kg_ctx
+
+        kg_ctx["scene_hits"] = list(scene_hits)
+        implied_subs: List[str] = []
+        for sid in scene_hits:
+            ax = kg.scene_axioms.get(sid) or {}
+            s_label = str(ax.get("label") or sid)
+            kg_ctx["scene_labels"].append(s_label)
+            for mech in ax.get("mechanisms") or []:
+                m_id = str(mech.get("mech_id") or "")
+                m_label = str(mech.get("label") or m_id)
+                kg_ctx["mechanisms"].append({"mech_id": m_id, "label": m_label, "scene": s_label})
+                kg_ctx["triple_paths"].append(f"{s_label} --[REQUIRES_MECHANISM]--> {m_label}")
+
+                for sc in mech.get("implies_sub_categories") or []:
+                    if sc not in implied_subs:
+                        implied_subs.append(sc)
+                        kg_ctx["triple_paths"].append(f"{m_id} --[IMPLIES_SUBCATEGORY]--> {sc}")
+
+                for exc_sc in mech.get("excluded_sub_categories") or []:
+                    if exc_sc not in enriched["excluded_sub_categories"]:
+                        enriched["excluded_sub_categories"].append(exc_sc)
+                    rule_txt = f"禁用子类目: {exc_sc}"
+                    if rule_txt not in kg_ctx["excluded_rules"]:
+                        kg_ctx["excluded_rules"].append(rule_txt)
+                    kg_ctx["triple_paths"].append(f"{m_id} --[EXCLUDES_SUBCATEGORY]--> {exc_sc}")
+
+                for ex_k, ex_vals in (mech.get("excluded_enums") or {}).items():
+                    bucket = enriched["excluded_specs"].setdefault(ex_k, [])
+                    for v in ex_vals:
+                        if v not in bucket:
+                            bucket.append(v)
+                        rule_txt = f"禁用成分/属性: {ex_k}={v}"
+                        if rule_txt not in kg_ctx["excluded_rules"]:
+                            kg_ctx["excluded_rules"].append(rule_txt)
+                        kg_ctx["triple_paths"].append(f"{m_id} --[EXCLUDES_ENUM]--> {ex_k}:{v}")
+
+                for sf in mech.get("requires_soft_features") or []:
+                    if sf not in enriched["soft_constraints"]:
+                        enriched["soft_constraints"].append(sf)
+
+                # 若用户未直接说出子类目，但机理含必须数值/枚举约束且已能锁定唯一子类目，安全注入缺失规格条件
+                existing_hc_keys = {c.get("key") for c in (enriched.get("hard_constraints") or []) if isinstance(c, dict)}
+                if not enriched.get("sub_category") and len(implied_subs) == 1:
+                    for ic in mech.get("implies_constraints") or []:
+                        ck = ic.get("key")
+                        if ck and ck not in existing_hc_keys:
+                            enriched.setdefault("hard_constraints", []).append(dict(ic))
+                            enriched.setdefault("spec_constraints", []).append(dict(ic))
+                            existing_hc_keys.add(ck)
+                            kg_ctx["triple_paths"].append(
+                                f"{m_id} --[IMPLIES_CONSTRAINT]--> {ck}{ic.get('op')}{ic.get('value')}"
+                            )
+
+        excluded_set = set(enriched["excluded_sub_categories"])
+        if excluded_set:
+            if enriched.get("sub_category") in excluded_set:
+                enriched["sub_category"] = None
+            enriched["matched_sub_categories"] = [
+                sc for sc in enriched["matched_sub_categories"] if sc not in excluded_set
+            ]
+
+        if not enriched.get("sub_category") and not enriched["matched_sub_categories"] and implied_subs:
+            valid_imp = [sc for sc in implied_subs if sc not in excluded_set]
+            if len(valid_imp) == 1:
+                enriched["sub_category"] = valid_imp[0]
+                enriched["sub_category_ambiguity"] = "single"
+            elif len(valid_imp) > 1:
+                enriched["matched_sub_categories"] = valid_imp
+                enriched["sub_category_ambiguity"] = "multi_sub_category"
+
+        return enriched, kg_ctx
+
+    def _build_cards_for_response(
+        self,
+        product_cards: List[Dict[str, Any]],
+        kg_ctx: Dict[str, Any],
+        constraint_status: str,
+        sub_cat: Optional[str],
+        relax_res: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+        """组装确定性的 kg_reasoning_card 与 tradeoff_card。"""
+        tradeoff_card = None
+        if len(product_cards) >= 2:
+            try:
+                from app.reasoning.tradeoff_engine import build_tradeoff_card
+
+                tradeoff_card = build_tradeoff_card(product_cards, self.spec_registry, sub_category=sub_cat)
+            except Exception as exc:
+                logger.warning(f"[MultimodalRAGEngine] tradeoff_card 构建失败: {exc}")
+
+        kg_card = None
+        if kg_ctx.get("enabled"):
+            mechanisms = list(kg_ctx.get("mechanisms") or [])
+            triple_paths = list(kg_ctx.get("triple_paths") or [])
+            excluded_rules = list(kg_ctx.get("excluded_rules") or [])
+            scene_labels = list(kg_ctx.get("scene_labels") or [])
+
+            if not triple_paths and product_cards:
+                first = product_cards[0]
+                sid = first.get("sku_id", "")
+                sc_name = first.get("sub_category") or sub_cat or "catalog"
+                sc_label = (self.spec_registry.get("sub_categories") or {}).get(sc_name, {}).get("display_label", sc_name)
+                if constraint_status == "relaxed" and relax_res:
+                    triple_paths.append(f"品类锁:{sc_label} --[CONFLICT_DETECTED]--> 双路径图搜索松弛")
+                    for opt in (relax_res.get("options") or [])[:2]:
+                        osku = opt.get("sku") or {}
+                        triple_paths.append(
+                            f"Path-{opt.get('path')} --[RELAXES_TO]--> {osku.get('sku_id')} (¥{osku.get('final_price')})"
+                        )
+                    mechanisms.append({"mech_id": "mech:astar_conflict_relaxation", "label": "基于多规格归一化赤字最小化的双路径松弛推理"})
+                else:
+                    triple_paths.append(f"品类锁:{sc_label} --[HARD_CONSTRAINT_MATCH]--> {sid}")
+                    for k, v in list((first.get("specs") or {}).items())[:3]:
+                        triple_paths.append(f"sku:{sid} --[SPEC:{k}]--> {v}")
+                    mechanisms.append({"mech_id": "mech:kg_constrained_retrieval", "label": f"同子类目硬约束隔离 + 混合重排优选 ({sc_label})"})
+
+            kg_card = {
+                "card_type": "kg_reasoning_card",
+                "scene_hits": list(kg_ctx.get("scene_hits") or []),
+                "scene_labels": scene_labels,
+                "mechanisms": mechanisms,
+                "excluded_rules": excluded_rules,
+                "triple_paths": triple_paths[:8],
+            }
+
+        return kg_card, tradeoff_card
 
     def _load_sku_halfvecs(self) -> None:
         """优先从 local_vector_store.db 读取 2048 字节 halfvec(1024) 二进制 blob，回退读取 embeddings_cache.json。"""
@@ -913,34 +1079,20 @@ class MultimodalRAGEngine:
 
         if allow_remote and settings.embedding_api_key:
             try:
-                req_body = {
-                    "requests": [
-                        {
-                            "content": {"parts": [{"text": query.strip()}]},
-                            "outputDimensionality": settings.embedding_dim,
-                        }
-                    ]
-                }
-                req = urllib.request.Request(
-                    settings.embedding_url,
-                    data=json.dumps(req_body, ensure_ascii=False).encode("utf-8"),
-                    headers={
-                        "Authorization": f"Bearer {settings.embedding_api_key}",
-                        "Content-Type": "application/json",
-                        "User-Agent": "ai-sales-assistant/1.0",
-                    },
-                    method="POST",
+                from app.core.llm_gateway import MMSPLLMGateway
+
+                vec = MMSPLLMGateway.embed_text_sync(
+                    query.strip(),
+                    model=settings.embedding_model,
+                    dimensions=settings.embedding_dim,
+                    timeout_sec=6.0,
                 )
-                with urllib.request.urlopen(req, timeout=4.0) as resp:
-                    if resp.getcode() == 200:
-                        data = json.loads(resp.read().decode("utf-8"))
-                        vec = data["embeddings"][0]["values"]
-                        if len(vec) == settings.embedding_dim:
-                            self._query_vec_cache[cache_key] = vec
-                            self._save_query_vec_cache()
-                            return quantize_to_halfvec_floats(vec)
+                if isinstance(vec, list) and len(vec) == settings.embedding_dim:
+                    self._query_vec_cache[cache_key] = vec
+                    self._save_query_vec_cache()
+                    return quantize_to_halfvec_floats(vec)
             except Exception as exc:
-                logger.warning(f"[MultimodalRAGEngine] 远端 Embedding 调用降级为本地语义合成: {exc}")
+                logger.warning(f"[MultimodalRAGEngine] MMSP Embedding 调用降级为本地语义合成: {exc}")
 
         # 离线确定性回退：基于 catalog 中字符/词重叠度对已有 halfvec 做加权归一化合成
         bm25_scores = self.bm25.score_candidates(query, self.catalog)
@@ -1118,21 +1270,25 @@ class MultimodalRAGEngine:
         top_k: int = 5,
         mode: str = "hybrid_rrf",
         allow_remote_embedding: bool = True,
+        enable_kg_reasoning: bool = True,
     ) -> Dict[str, Any]:
         """
-        统一检索与松弛主入口（严格遵循 HANDOFF.md §2 & §6 顺序）：
-          Step 1: 提取硬约束与子类目锁 (`ConstraintExtractor`)；
-          Step 2: 按 `sub_category` 锁定候选池（多子类目歧义时锁定 `matched_sub_categories` 并生成澄清提示）；
-          Step 3: 执行硬约束预过滤 (`filter_by_hard_constraints`)；
-          Step 4: 命中数判定：
-            - 若存在硬约束且 `len(hard_filtered) == 0` -> 触发 `relax_constraints_safely` 双路径松弛（路径A 保规格松预算 + 路径B 保预算松规格），并对候选做 BM25 + halfvec + RRF；
-            - 若 `len(hard_filtered) >= 1`（或无硬约束） -> 对 `hard_filtered` 候选池执行 BM25 + halfvec + RRF 重排，返回 `constraint_status="satisfied"`。
+        统一检索与松弛主入口（严格遵循 HANDOFF.md §2 & §6 顺序，并融合 KG 因果机理推理）：
+          Step 1: 提取硬约束与子类目锁 (`ConstraintExtractor`) + KG 场景公理与禁忌注入；
+          Step 2: 按 `sub_category` 锁定候选池（多子类目歧义时锁定 `matched_sub_categories` 并剔除 KG 禁忌子类目）；
+          Step 3: 执行硬约束与否定词预过滤 (`filter_by_hard_constraints`)；
+          Step 4: 命中数判定与输出 `kg_reasoning_card` + `tradeoff_card`。
         """
         t0 = time.perf_counter()
-        extracted = (
+        raw_extracted = (
             extracted_constraints
             if extracted_constraints is not None
             else self.extractor.extract(query)
+        )
+        extracted, kg_ctx = self._apply_kg_pre_reasoning(
+            query=query,
+            extracted=raw_extracted,
+            enable_kg_reasoning=enable_kg_reasoning,
         )
 
         sub_cat = extracted.get("sub_category")
@@ -1167,6 +1323,13 @@ class MultimodalRAGEngine:
                     for s in locked_skus
                 ]
                 pe_cards = [build_price_explain_card(s) for s in locked_skus]
+                kg_card, tradeoff_card = self._build_cards_for_response(
+                    product_cards=prod_cards,
+                    kg_ctx=kg_ctx,
+                    constraint_status="satisfied",
+                    sub_cat=sub_cat or locked_skus[0].get("sub_category"),
+                    relax_res=None,
+                )
                 elapsed_ms = (time.perf_counter() - t0) * 1000.0
                 first_sku = locked_skus[0]
                 pills = [
@@ -1184,6 +1347,8 @@ class MultimodalRAGEngine:
                     "top_skus": locked_skus,
                     "product_cards": prod_cards,
                     "price_explain_cards": pe_cards,
+                    "kg_reasoning_card": kg_card,
+                    "tradeoff_card": tradeoff_card,
                     "followup_pills": pills[:3],
                     "rag_retrieve_ms": round(elapsed_ms, 2),
                     "index_mode": "locked_sku_scan",
@@ -1198,11 +1363,15 @@ class MultimodalRAGEngine:
         # Step 2: 类目锁 (Subcategory Lock)
         if sub_cat:
             category_locked_pool = [
-                s for s in self.catalog if s.get("sub_category") == sub_cat
+                s
+                for s in self.catalog
+                if s.get("sub_category") == sub_cat and s.get("sub_category") not in excluded_subs
             ]
         elif sub_ambiguity == "multi_sub_category" and matched_subs:
             category_locked_pool = [
-                s for s in self.catalog if s.get("sub_category") in matched_subs
+                s
+                for s in self.catalog
+                if s.get("sub_category") in matched_subs and s.get("sub_category") not in excluded_subs
             ]
         else:
             category_locked_pool = [
@@ -1268,6 +1437,13 @@ class MultimodalRAGEngine:
                 if opt.get("price_explain_card"):
                     price_explain_cards.append(opt["price_explain_card"])
 
+            kg_card, tradeoff_card = self._build_cards_for_response(
+                product_cards=product_cards,
+                kg_ctx=kg_ctx,
+                constraint_status="relaxed",
+                sub_cat=sub_cat,
+                relax_res=relax_res,
+            )
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
             return {
                 "constraint_status": "relaxed",
@@ -1279,6 +1455,8 @@ class MultimodalRAGEngine:
                 "top_skus": relaxed_skus,
                 "product_cards": product_cards,
                 "price_explain_cards": price_explain_cards,
+                "kg_reasoning_card": kg_card,
+                "tradeoff_card": tradeoff_card,
                 "followup_pills": relax_res.get("pills", []),
                 "rag_retrieve_ms": round(elapsed_ms, 2),
                 "index_mode": "flat_exact_scan",
@@ -1341,6 +1519,13 @@ class MultimodalRAGEngine:
         else:
             pills = ["换个预算范围看看", "转人工导购咨询"]
 
+        kg_card, tradeoff_card = self._build_cards_for_response(
+            product_cards=product_cards,
+            kg_ctx=kg_ctx,
+            constraint_status="satisfied",
+            sub_cat=sub_cat,
+            relax_res=None,
+        )
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         return {
             "constraint_status": "satisfied",
@@ -1352,6 +1537,8 @@ class MultimodalRAGEngine:
             "top_skus": top_skus,
             "product_cards": product_cards,
             "price_explain_cards": price_explain_cards,
+            "kg_reasoning_card": kg_card,
+            "tradeoff_card": tradeoff_card,
             "followup_pills": pills[:3],
             "rag_retrieve_ms": round(elapsed_ms, 2),
             "index_mode": "flat_exact_scan",
@@ -1372,6 +1559,7 @@ class MultimodalRAGEngine:
         top_k: int = 5,
         mode: str = "hybrid_rrf",
         allow_remote_embedding: bool = True,
+        enable_kg_reasoning: bool = True,
     ) -> Dict[str, Any]:
         """异步包装器：供主链路使用 asyncio.gather 与 JevDecisionRouter.evaluate_async 并发执行。"""
         return await asyncio.to_thread(
@@ -1381,5 +1569,6 @@ class MultimodalRAGEngine:
             top_k=top_k,
             mode=mode,
             allow_remote_embedding=allow_remote_embedding,
+            enable_kg_reasoning=enable_kg_reasoning,
         )
 

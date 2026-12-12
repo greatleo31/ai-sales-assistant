@@ -1,0 +1,1121 @@
+{
+  "$comment": "知识图谱多跳推理基准数据集 (2~4 跳)：严格划分为 val（Stage 2 GA启发参数调优与ML训练）与 test（零泄漏盲测对比）。全部 SKU/规格/价格/售后规则严格对齐目录与平台规则唯一真源。",
+  "version": "2026-11-27.v2-44cases",
+  "splits": {
+    "val": 16,
+    "test": 23
+  },
+  "cases": [
+    {
+      "id": "VAL-DED-01",
+      "split": "val",
+      "task_type": "deduction",
+      "hops": 4,
+      "query": "每周游三次泳想听歌，水下不用手机蓝牙，要开放式不堵耳道，且明确标注MP3离线续航不少于6小时，预算1500以内",
+      "initial_input": {
+        "scenes": [
+          "scene:underwater_swimming",
+          "scene:open_ear_safety"
+        ],
+        "hard_constraints": [
+          {
+            "key": "final_price",
+            "op": "<=",
+            "value": 1500
+          },
+          {
+            "key": "battery_mp3_h",
+            "op": ">=",
+            "value": 6.0
+          }
+        ],
+        "require_soft_strict": true,
+        "strict_null": true
+      },
+      "optimal_answers": [
+        "SKU-3C-026"
+      ],
+      "valid_answers": [
+        "SKU-3C-026"
+      ],
+      "rationale": "游泳场景->蓝牙水下衰减机理->防水IP68/IPX8+本地存储+MP3播放；叠加开放式场景->骨传导机理->排除颈挂入耳(029)；叠加预算<=1500排除027/028，strict_null排除续航未知的030，唯一锁定SKU-3C-026。"
+    },
+    {
+      "id": "VAL-DED-02",
+      "split": "val",
+      "task_type": "deduction",
+      "hops": 4,
+      "query": "刷酸翻车脸颊泛红刺痛，想修护皮肤屏障，预算100元以内",
+      "initial_input": {
+        "scenes": [
+          "scene:post_acid_barrier_repair"
+        ],
+        "hard_constraints": [
+          {
+            "key": "final_price",
+            "op": "<=",
+            "value": 100
+          }
+        ],
+        "require_soft_strict": true,
+        "strict_null": true
+      },
+      "optimal_answers": [
+        "SKU-BEA-004"
+      ],
+      "valid_answers": [
+        "SKU-BEA-004",
+        "SKU-BEA-006"
+      ],
+      "rationale": "刷酸泛红场景->屏障脂质修护禁忌机理->排除salicylic_pads与salicylic_acid(007)，选面霜分支->排除高价005(129元)->SKU-BEA-004(79元神经酰胺)代价最优，006(85元B5)同样可行。"
+    },
+    {
+      "id": "VAL-DED-03",
+      "split": "val",
+      "task_type": "deduction",
+      "hops": 4,
+      "query": "宿舍深夜敲代码怕吵室友，需要全尺寸键盘，预算250元内",
+      "initial_input": {
+        "scenes": [
+          "scene:dorm_library_quiet_typing"
+        ],
+        "ambiguous_terms": [
+          "全尺寸"
+        ],
+        "hard_constraints": [
+          {
+            "key": "final_price",
+            "op": "<=",
+            "value": 250
+          }
+        ],
+        "require_soft_strict": false,
+        "strict_null": true
+      },
+      "optimal_answers": [
+        "SKU-3C-015"
+      ],
+      "valid_answers": [
+        "SKU-3C-015"
+      ],
+      "rationale": "宿舍静音->禁用发声clicky青轴(阻断104键SKU-3C-017)->歧义词全尺寸探索98键分支->唯一命中三模线性VGN V98Pro (SKU-3C-015)。"
+    },
+    {
+      "id": "VAL-DED-04",
+      "split": "val",
+      "task_type": "deduction",
+      "hops": 3,
+      "query": "高海拔暴雨徒步轻装防护冲锋衣，500元以内",
+      "initial_input": {
+        "scenes": [
+          "scene:heavy_rain_alpine_hike"
+        ],
+        "hard_constraints": [
+          {
+            "key": "final_price",
+            "op": "<=",
+            "value": 500
+          }
+        ],
+        "require_soft_strict": false,
+        "strict_null": true
+      },
+      "optimal_answers": [
+        "SKU-APP-001"
+      ],
+      "valid_answers": [
+        "SKU-APP-001"
+      ],
+      "rationale": "暴雨徒步->静水压>=10000mm且weight_g<=300->排除5000mm(002)与395g硬壳(006)->唯一锁定拓路者10000mm 280g (SKU-APP-001)。"
+    },
+    {
+      "id": "VAL-DED-05",
+      "split": "val",
+      "task_type": "deduction",
+      "hops": 3,
+      "query": "热带海边暴晒全天户外防晒，预算不超过60元",
+      "initial_input": {
+        "scenes": [
+          "scene:tropical_beach_uv_protection"
+        ],
+        "hard_constraints": [
+          {
+            "key": "final_price",
+            "op": "<=",
+            "value": 60
+          }
+        ],
+        "require_soft_strict": false,
+        "strict_null": true
+      },
+      "optimal_answers": [
+        "SKU-BEA-002"
+      ],
+      "valid_answers": [
+        "SKU-BEA-002"
+      ],
+      "rationale": "海边暴晒->SPF>=50且PA++++->排除SPF30(003)与89元超预算(001)->唯一锁定55元蜜丝婷小黄帽(SKU-BEA-002)。"
+    },
+    {
+      "id": "VAL-REL-01",
+      "split": "val",
+      "task_type": "relaxation",
+      "hops": 4,
+      "query": "想买头戴式降噪耳机：150元以内、降噪至少43dB、续航60h、重量不超过215g",
+      "initial_input": {
+        "sub_category": "nc_headphones",
+        "max_price": 150.0,
+        "hard_constraints": [
+          {
+            "key": "anc_db",
+            "op": ">=",
+            "value": 43
+          },
+          {
+            "key": "battery_h",
+            "op": ">=",
+            "value": 60
+          },
+          {
+            "key": "weight_g",
+            "op": "<=",
+            "value": 215
+          }
+        ],
+        "require_soft_strict": false
+      },
+      "optimal_answers": [
+        "SKU-3C-020"
+      ],
+      "valid_answers": [
+        "SKU-3C-020"
+      ],
+      "rationale": "4维冲突，经最小归一化损失图搜索仅松弛 anc_db(43->38) 与 weight_g(215->220->225)，在129元内命中65h长续航的倍思H1i(SKU-3C-020)，全局deficit最小。"
+    },
+    {
+      "id": "VAL-REL-02",
+      "split": "val",
+      "task_type": "relaxation",
+      "hops": 3,
+      "query": "预算死守50元以内，要100W且至少3口的氮化镓充电器",
+      "initial_input": {
+        "sub_category": "gan_charger",
+        "max_price": 50.0,
+        "hard_constraints": [
+          {
+            "key": "power_w",
+            "op": ">=",
+            "value": 100
+          },
+          {
+            "key": "ports",
+            "op": ">=",
+            "value": 3
+          }
+        ],
+        "locked_keys": [
+          "final_price"
+        ],
+        "require_soft_strict": false
+      },
+      "optimal_answers": [
+        "SKU-3C-011"
+      ],
+      "valid_answers": [
+        "SKU-3C-011"
+      ],
+      "rationale": "final_price被锁定(不可超50元)，双步松弛 power_w(100->65) 与 ports(3->2) 精准锁定45元65W双口(SKU-3C-011)，与C2 Path B严格对齐。"
+    },
+    {
+      "id": "VAL-REL-03",
+      "split": "val",
+      "task_type": "relaxation",
+      "hops": 3,
+      "query": "充电宝预算95元内、20000毫安、65W输出、200克以内（四项不满足可全局最小代价让步）",
+      "initial_input": {
+        "sub_category": "power_bank",
+        "max_price": 95.0,
+        "hard_constraints": [
+          {
+            "key": "capacity_mah",
+            "op": ">=",
+            "value": 20000
+          },
+          {
+            "key": "output_w",
+            "op": ">=",
+            "value": 65
+          },
+          {
+            "key": "weight_g",
+            "op": "<=",
+            "value": 200
+          }
+        ],
+        "require_soft_strict": false
+      },
+      "optimal_answers": [
+        "SKU-3C-014"
+      ],
+      "valid_answers": [
+        "SKU-3C-014"
+      ],
+      "rationale": "2步微调weight_g(200->245，deficit=0.45)保住89元/20000mAh/100W，总损失显著低于涨价买012(0.619)或腰斩容量买013(1.185)。"
+    },
+    {
+      "id": "VAL-REL-04",
+      "split": "val",
+      "task_type": "relaxation",
+      "hops": 3,
+      "query": "150元以内、10000mm暴雨防水、330克以内的冲锋衣（允许跨维度小幅折中）",
+      "initial_input": {
+        "sub_category": "windbreaker",
+        "max_price": 150.0,
+        "hard_constraints": [
+          {
+            "key": "waterproof_mm",
+            "op": ">=",
+            "value": 10000
+          },
+          {
+            "key": "weight_g",
+            "op": "<=",
+            "value": 330
+          }
+        ],
+        "require_soft_strict": false
+      },
+      "optimal_answers": [
+        "SKU-APP-002"
+      ],
+      "valid_answers": [
+        "SKU-APP-002"
+      ],
+      "rationale": "发现原二分引擎遗漏的Pareto中间最优解：微调预算(150->179)+降一档防水(10000->5000)，选中迪卡侬MH100(SKU-APP-002)，总损失0.484最优。"
+    },
+    {
+      "id": "VAL-AFT-01",
+      "split": "val",
+      "task_type": "aftersales",
+      "hops": 4,
+      "query": "订单ORD-20261001-002已签收72小时未拆封且带运费险，询问完整退货及运费保障结论",
+      "facts": {
+        "order_id": "ORD-20261001-002",
+        "order_status": "delivered",
+        "elapsed_hours": 72.0,
+        "is_opened": false,
+        "has_freight_insurance": true,
+        "buyer_risk_level": "NORMAL"
+      },
+      "target_predicate": "aftersales_bundle",
+      "optimal_answers": [
+        "ELIGIBLE_7D_WITH_FREE_SHIPPING"
+      ],
+      "valid_answers": [
+        "ELIGIBLE_7D_WITH_FREE_SHIPPING"
+      ]
+    },
+    {
+      "id": "VAL-AFT-02",
+      "split": "val",
+      "task_type": "aftersales",
+      "hops": 2,
+      "query": "订单ORD-20261001-001当前shipped在途未签收，申请7天无理由退货",
+      "facts": {
+        "order_id": "ORD-20261001-001",
+        "order_status": "shipped",
+        "elapsed_hours": 48.0,
+        "is_opened": false,
+        "has_freight_insurance": true,
+        "buyer_risk_level": "NORMAL"
+      },
+      "target_predicate": "return_eligibility",
+      "optimal_answers": [
+        "REJECT_NOT_SIGNED"
+      ],
+      "valid_answers": [
+        "REJECT_NOT_SIGNED"
+      ]
+    },
+    {
+      "id": "VAL-AFT-03",
+      "split": "val",
+      "task_type": "aftersales",
+      "hops": 4,
+      "query": "订单ORD-20261001-006签收180小时未拆封，高信誉买家(92分)申请微超期退货",
+      "facts": {
+        "order_id": "ORD-20261001-006",
+        "order_status": "delivered",
+        "elapsed_hours": 180.0,
+        "is_opened": false,
+        "issue_type": "marginal_overdue_return",
+        "buyer_credit_score": 92.0,
+        "sensor_shock_g": 1.2,
+        "defect_confidence": 0.0,
+        "buyer_risk_level": "NORMAL"
+      },
+      "target_predicate": "return_eligibility",
+      "optimal_answers": [
+        "SPECIAL_APPROVED"
+      ],
+      "valid_answers": [
+        "SPECIAL_APPROVED"
+      ]
+    },
+    {
+      "id": "VAL-AFT-04",
+      "split": "val",
+      "task_type": "aftersales",
+      "hops": 4,
+      "query": "订单ORD-20261001-005签收48小时已拆封，提交性能故障质检报告(置信度0.85)，仲裁处理结论",
+      "facts": {
+        "order_id": "ORD-20261001-005",
+        "order_status": "delivered",
+        "elapsed_hours": 48.0,
+        "is_opened": true,
+        "issue_type": "performance_failure",
+        "buyer_credit_score": 88.0,
+        "sensor_shock_g": 1.5,
+        "defect_confidence": 0.85,
+        "defect_kind": "internal_circuit",
+        "buyer_risk_level": "NORMAL"
+      },
+      "target_predicate": "return_eligibility",
+      "optimal_answers": [
+        "SPECIAL_APPROVED"
+      ],
+      "valid_answers": [
+        "SPECIAL_APPROVED"
+      ]
+    },
+    {
+      "id": "VAL-AFT-05",
+      "split": "val",
+      "task_type": "aftersales",
+      "hops": 3,
+      "query": "订单ORD-20261001-008签收120小时已拆封且降价40元，申请15天价格保护补差",
+      "facts": {
+        "order_id": "ORD-20261001-008",
+        "order_status": "delivered",
+        "elapsed_hours": 120.0,
+        "is_opened": true,
+        "has_price_guarantee": true,
+        "price_diff": 40.0,
+        "buyer_risk_level": "NORMAL"
+      },
+      "target_predicate": "price_guarantee_eligibility",
+      "optimal_answers": [
+        "REFUND_PRICE_DIFF"
+      ],
+      "valid_answers": [
+        "REFUND_PRICE_DIFF"
+      ]
+    },
+    {
+      "id": "TEST-DED-01",
+      "split": "test",
+      "task_type": "deduction",
+      "hops": 3,
+      "query": "经常坐飞机出差给笔记本应急供电且能上飞机的充电宝，不要超过200克，预算150元以内",
+      "initial_input": {
+        "scenes": [
+          "scene:airline_portable_laptop_charge"
+        ],
+        "hard_constraints": [
+          {
+            "key": "weight_g",
+            "op": "<=",
+            "value": 200
+          },
+          {
+            "key": "final_price",
+            "op": "<=",
+            "value": 150
+          }
+        ],
+        "require_soft_strict": true
+      },
+      "optimal_answers": [
+        "SKU-3C-012"
+      ],
+      "valid_answers": [
+        "SKU-3C-012"
+      ]
+    },
+    {
+      "id": "TEST-DED-02",
+      "split": "test",
+      "task_type": "deduction",
+      "hops": 4,
+      "query": "小桌面无线低延迟打电竞，同时宿舍深夜不能太吵室友，200元以内",
+      "initial_input": {
+        "scenes": [
+          "scene:gaming_low_latency_compact_desk",
+          "scene:dorm_library_quiet_typing"
+        ],
+        "hard_constraints": [
+          {
+            "key": "final_price",
+            "op": "<=",
+            "value": 200
+          }
+        ],
+        "require_soft_strict": false
+      },
+      "optimal_answers": [
+        "SKU-3C-018"
+      ],
+      "valid_answers": [
+        "SKU-3C-018"
+      ]
+    },
+    {
+      "id": "TEST-DED-03",
+      "split": "test",
+      "task_type": "deduction",
+      "hops": 3,
+      "query": "视频剪辑多屏异显工作站需要高速拓展坞，预算160元以内",
+      "initial_input": {
+        "scenes": [
+          "scene:4k_dual_monitor_workstation"
+        ],
+        "hard_constraints": [
+          {
+            "key": "final_price",
+            "op": "<=",
+            "value": 160
+          }
+        ],
+        "require_soft_strict": false
+      },
+      "optimal_answers": [
+        "SKU-3C-024"
+      ],
+      "valid_answers": [
+        "SKU-3C-024"
+      ]
+    },
+    {
+      "id": "TEST-DED-04",
+      "split": "test",
+      "task_type": "deduction",
+      "hops": 3,
+      "query": "经常坐长途航班需要深降噪长续航头戴耳机，300元以内",
+      "initial_input": {
+        "scenes": [
+          "scene:long_flight_commute_anc"
+        ],
+        "hard_constraints": [
+          {
+            "key": "final_price",
+            "op": "<=",
+            "value": 300
+          }
+        ],
+        "require_soft_strict": false
+      },
+      "optimal_answers": [
+        "SKU-3C-019"
+      ],
+      "valid_answers": [
+        "SKU-3C-019"
+      ]
+    },
+    {
+      "id": "TEST-DED-05",
+      "split": "test",
+      "task_type": "deduction",
+      "hops": 3,
+      "query": "出差少带几个头需要同时充电脑和手机的快充头，至少三口且100元以内",
+      "initial_input": {
+        "scenes": [
+          "scene:multi_device_laptop_travel"
+        ],
+        "hard_constraints": [
+          {
+            "key": "ports",
+            "op": ">=",
+            "value": 3
+          },
+          {
+            "key": "final_price",
+            "op": "<=",
+            "value": 100
+          }
+        ],
+        "require_soft_strict": false
+      },
+      "optimal_answers": [
+        "SKU-3C-002"
+      ],
+      "valid_answers": [
+        "SKU-3C-002"
+      ]
+    },
+    {
+      "id": "TEST-REL-01",
+      "split": "test",
+      "task_type": "relaxation",
+      "hops": 2,
+      "query": "60元内想买SPF50+、PA++++、60ml大瓶防晒霜",
+      "initial_input": {
+        "sub_category": "sunscreen",
+        "max_price": 60.0,
+        "hard_constraints": [
+          {
+            "key": "spf",
+            "op": ">=",
+            "value": 50
+          },
+          {
+            "key": "pa",
+            "op": "==",
+            "value": "pa_plus_plus_plus_plus"
+          },
+          {
+            "key": "volume_ml",
+            "op": ">=",
+            "value": 60
+          }
+        ],
+        "require_soft_strict": false
+      },
+      "optimal_answers": [
+        "SKU-BEA-002"
+      ],
+      "valid_answers": [
+        "SKU-BEA-002"
+      ]
+    },
+    {
+      "id": "TEST-REL-02",
+      "split": "test",
+      "task_type": "relaxation",
+      "hops": 2,
+      "query": "20元以内17寸大笔记本电脑包（最小损失折中）",
+      "initial_input": {
+        "sub_category": "laptop_bag",
+        "max_price": 20.0,
+        "hard_constraints": [
+          {
+            "key": "screen_size",
+            "op": ">=",
+            "value": 17.0
+          }
+        ],
+        "require_soft_strict": false
+      },
+      "optimal_answers": [
+        "SKU-3C-008"
+      ],
+      "valid_answers": [
+        "SKU-3C-008"
+      ]
+    },
+    {
+      "id": "TEST-REL-03",
+      "split": "test",
+      "task_type": "relaxation",
+      "hops": 3,
+      "query": "250元内、15000mm高山防水、300g以内的冲锋衣",
+      "initial_input": {
+        "sub_category": "windbreaker",
+        "max_price": 250.0,
+        "hard_constraints": [
+          {
+            "key": "waterproof_mm",
+            "op": ">=",
+            "value": 15000
+          },
+          {
+            "key": "weight_g",
+            "op": "<=",
+            "value": 300
+          }
+        ],
+        "require_soft_strict": false
+      },
+      "optimal_answers": [
+        "SKU-APP-001"
+      ],
+      "valid_answers": [
+        "SKU-APP-001"
+      ]
+    },
+    {
+      "id": "TEST-REL-04",
+      "split": "test",
+      "task_type": "relaxation",
+      "hops": 2,
+      "query": "85元内想买50ml依克多因修护面霜",
+      "initial_input": {
+        "sub_category": "facial_cream",
+        "max_price": 85.0,
+        "hard_constraints": [
+          {
+            "key": "key_ingredient",
+            "op": "==",
+            "value": "ectoin"
+          },
+          {
+            "key": "volume_ml",
+            "op": ">=",
+            "value": 50
+          }
+        ],
+        "require_soft_strict": false
+      },
+      "optimal_answers": [
+        "SKU-BEA-005"
+      ],
+      "valid_answers": [
+        "SKU-BEA-005",
+        "SKU-BEA-004"
+      ]
+    },
+    {
+      "id": "TEST-REL-05",
+      "split": "test",
+      "task_type": "relaxation",
+      "hops": 4,
+      "query": "120元内、降噪>=40dB、续航>=60h、重量<=220g 的头戴降噪耳机",
+      "initial_input": {
+        "sub_category": "nc_headphones",
+        "max_price": 120.0,
+        "hard_constraints": [
+          {
+            "key": "anc_db",
+            "op": ">=",
+            "value": 40
+          },
+          {
+            "key": "battery_h",
+            "op": ">=",
+            "value": 60
+          },
+          {
+            "key": "weight_g",
+            "op": "<=",
+            "value": 220
+          }
+        ],
+        "require_soft_strict": false
+      },
+      "optimal_answers": [
+        "SKU-3C-020"
+      ],
+      "valid_answers": [
+        "SKU-3C-020"
+      ]
+    },
+    {
+      "id": "TEST-AFT-01",
+      "split": "test",
+      "task_type": "aftersales",
+      "hops": 4,
+      "query": "订单ORD-20261001-007恰好踩中168.0小时边界且未拆封带运费险",
+      "facts": {
+        "order_id": "ORD-20261001-007",
+        "order_status": "delivered",
+        "elapsed_hours": 168.0,
+        "is_opened": false,
+        "has_freight_insurance": true,
+        "buyer_risk_level": "NORMAL"
+      },
+      "target_predicate": "aftersales_bundle",
+      "optimal_answers": [
+        "ELIGIBLE_7D_WITH_FREE_SHIPPING"
+      ],
+      "valid_answers": [
+        "ELIGIBLE_7D_WITH_FREE_SHIPPING"
+      ]
+    },
+    {
+      "id": "TEST-AFT-02",
+      "split": "test",
+      "task_type": "aftersales",
+      "hops": 2,
+      "query": "风控黑名单账户触发恶意调包欺诈门禁核验",
+      "facts": {
+        "order_id": "ORD-FRAUD-999",
+        "order_status": "delivered",
+        "elapsed_hours": 12.0,
+        "is_opened": false,
+        "buyer_risk_level": "HIGH_FRAUD_RISK"
+      },
+      "target_predicate": "return_eligibility",
+      "optimal_answers": [
+        "REJECT_FRAUD_LOCK"
+      ],
+      "valid_answers": [
+        "REJECT_FRAUD_LOCK"
+      ]
+    },
+    {
+      "id": "TEST-AFT-03",
+      "split": "test",
+      "task_type": "aftersales",
+      "hops": 4,
+      "query": "订单ORD-20261001-004签收200小时已拆封且低信誉(42分)申请无理由退货",
+      "facts": {
+        "order_id": "ORD-20261001-004",
+        "order_status": "delivered",
+        "elapsed_hours": 200.0,
+        "is_opened": true,
+        "issue_type": "expired_opened_return",
+        "buyer_credit_score": 42.0,
+        "sensor_shock_g": 2.0,
+        "defect_confidence": 0.1,
+        "buyer_risk_level": "NORMAL"
+      },
+      "target_predicate": "return_eligibility",
+      "optimal_answers": [
+        "DISPUTE_MEDIATED_CARE"
+      ],
+      "valid_answers": [
+        "DISPUTE_MEDIATED_CARE"
+      ]
+    },
+    {
+      "id": "TEST-AFT-04",
+      "split": "test",
+      "task_type": "aftersales",
+      "hops": 3,
+      "query": "签收300小时未拆封(超过10天宽限期)申请7天无理由退货",
+      "facts": {
+        "order_id": "ORD-EXPIRED-300H",
+        "order_status": "delivered",
+        "elapsed_hours": 300.0,
+        "is_opened": false,
+        "issue_type": "normal_return",
+        "buyer_risk_level": "NORMAL"
+      },
+      "target_predicate": "return_eligibility",
+      "optimal_answers": [
+        "REJECT_WINDOW_EXPIRED"
+      ],
+      "valid_answers": [
+        "REJECT_WINDOW_EXPIRED"
+      ]
+    },
+    {
+      "id": "TEST-AFT-05",
+      "split": "test",
+      "task_type": "aftersales",
+      "hops": 3,
+      "query": "签收72小时内已拆封无质量故障，仅个人不喜欢申请无理由退货",
+      "facts": {
+        "order_id": "ORD-OPENED-72H",
+        "order_status": "delivered",
+        "elapsed_hours": 72.0,
+        "is_opened": true,
+        "issue_type": "normal_return",
+        "buyer_risk_level": "NORMAL"
+      },
+      "target_predicate": "return_eligibility",
+      "optimal_answers": [
+        "REJECT_OPENED_NOT_ALLOWED"
+      ],
+      "valid_answers": [
+        "REJECT_OPENED_NOT_ALLOWED"
+      ]
+    },
+    {
+      "id": "TEST-AFT-06",
+      "split": "test",
+      "task_type": "aftersales",
+      "hops": 3,
+      "query": "订单ORD-20261001-009踩中360.0小时15天价保边界且降价130元申请补差",
+      "facts": {
+        "order_id": "ORD-20261001-009",
+        "order_status": "delivered",
+        "elapsed_hours": 360.0,
+        "is_opened": true,
+        "has_price_guarantee": true,
+        "price_diff": 130.0,
+        "buyer_risk_level": "NORMAL"
+      },
+      "target_predicate": "price_guarantee_eligibility",
+      "optimal_answers": [
+        "REFUND_PRICE_DIFF"
+      ],
+      "valid_answers": [
+        "REFUND_PRICE_DIFF"
+      ]
+    },
+    {
+      "id": "TEST-AFT-07",
+      "split": "test",
+      "task_type": "aftersales",
+      "hops": 2,
+      "query": "订单ORD-20261001-010签收370小时超出15天保价窗口期申请价格保护",
+      "facts": {
+        "order_id": "ORD-20261001-010",
+        "order_status": "delivered",
+        "elapsed_hours": 370.0,
+        "is_opened": true,
+        "has_price_guarantee": true,
+        "price_diff": 50.0,
+        "buyer_risk_level": "NORMAL"
+      },
+      "target_predicate": "price_guarantee_eligibility",
+      "optimal_answers": [
+        "REJECT_PRICE_WINDOW_EXPIRED"
+      ],
+      "valid_answers": [
+        "REJECT_PRICE_WINDOW_EXPIRED"
+      ]
+    },
+    {
+      "id": "VAL-DED-06",
+      "split": "val",
+      "task_type": "deduction",
+      "hops": 3,
+      "query": "铁人三项泳池训练戴的运动手表，要求5ATM防水与不少于10天续航，预算550以内",
+      "initial_input": {
+        "scenes": [
+          "scene:triathlon_swimming_watch"
+        ],
+        "hard_constraints": [
+          {
+            "key": "final_price",
+            "op": "<=",
+            "value": 550
+          }
+        ],
+        "require_soft_strict": false,
+        "strict_null": true
+      },
+      "optimal_answers": [
+        "SKU-3C-032"
+      ],
+      "valid_answers": [
+        "SKU-3C-031",
+        "SKU-3C-032",
+        "SKU-3C-035"
+      ],
+      "rationale": "铁三游泳场景触发水压密封与低功耗续航机理(waterproof_atm>=5 & battery_days>=10)，排除7天/3ATM手表。"
+    },
+    {
+      "id": "TEST-DED-06",
+      "split": "test",
+      "task_type": "deduction",
+      "hops": 3,
+      "query": "打FPS需要抓握轻量化无线鼠标，整鼠重量不超过55g且DPI>=20000，预算250以内",
+      "initial_input": {
+        "scenes": [
+          "scene:lightweight_esports_mouse"
+        ],
+        "hard_constraints": [
+          {
+            "key": "final_price",
+            "op": "<=",
+            "value": 250
+          },
+          {
+            "key": "dpi",
+            "op": ">=",
+            "value": 20000
+          },
+          {
+            "key": "weight_g",
+            "op": "<=",
+            "value": 55
+          }
+        ],
+        "require_soft_strict": false,
+        "strict_null": true
+      },
+      "optimal_answers": [
+        "SKU-3C-037"
+      ],
+      "valid_answers": [
+        "SKU-3C-037"
+      ],
+      "rationale": "轻量化电竞场景推导weight_g<=55 + tri_mode + DPI>=20000，250以内锁定SKU-3C-037(49g, 26000DPI)。"
+    },
+    {
+      "id": "TEST-DED-07",
+      "split": "test",
+      "task_type": "deduction",
+      "hops": 3,
+      "query": "夏天通勤怕晒黑晒伤想买凉感防晒衣，UPF>=100且重<=120g，预算180内",
+      "initial_input": {
+        "scenes": [
+          "scene:summer_commute_uv_jacket"
+        ],
+        "hard_constraints": [
+          {
+            "key": "final_price",
+            "op": "<=",
+            "value": 180
+          },
+          {
+            "key": "upf",
+            "op": ">=",
+            "value": 100
+          },
+          {
+            "key": "weight_g",
+            "op": "<=",
+            "value": 120
+          }
+        ],
+        "require_soft_strict": false,
+        "strict_null": true
+      },
+      "optimal_answers": [
+        "SKU-APP-021"
+      ],
+      "valid_answers": [
+        "SKU-APP-021"
+      ],
+      "rationale": "夏通勤防晒场景推导upf>=100且weight_g<=120，180元内锁定SKU-APP-021(159元)。"
+    },
+    {
+      "id": "VAL-REL-05",
+      "split": "val",
+      "task_type": "relaxation",
+      "hops": 3,
+      "query": "300元以内、续航14天、支持5ATM游泳防水的智能手表",
+      "initial_input": {
+        "sub_category": "smart_watch",
+        "max_price": 300.0,
+        "hard_constraints": [
+          {
+            "key": "battery_days",
+            "op": ">=",
+            "value": 14
+          },
+          {
+            "key": "waterproof_atm",
+            "op": ">=",
+            "value": 5
+          }
+        ],
+        "require_soft_strict": false
+      },
+      "optimal_answers": [
+        "SKU-3C-032",
+        "SKU-3C-031"
+      ],
+      "valid_answers": [
+        "SKU-3C-032",
+        "SKU-3C-031"
+      ],
+      "rationale": "C6冲突图松弛：Path A保留全规格选SKU-3C-031，Path B保预算选SKU-3C-032。"
+    },
+    {
+      "id": "TEST-REL-06",
+      "split": "test",
+      "task_type": "relaxation",
+      "hops": 3,
+      "query": "120元以内、16000 DPI以上、重量不超过55g的无线鼠标",
+      "initial_input": {
+        "sub_category": "wireless_mouse",
+        "max_price": 120.0,
+        "hard_constraints": [
+          {
+            "key": "dpi",
+            "op": ">=",
+            "value": 16000
+          },
+          {
+            "key": "weight_g",
+            "op": "<=",
+            "value": 55
+          }
+        ],
+        "require_soft_strict": false
+      },
+      "optimal_answers": [
+        "SKU-3C-038",
+        "SKU-3C-037"
+      ],
+      "valid_answers": [
+        "SKU-3C-038",
+        "SKU-3C-037"
+      ],
+      "rationale": "C7冲突图松弛：Path A选SKU-3C-037，Path B保预算选SKU-3C-038。"
+    },
+    {
+      "id": "TEST-REL-07",
+      "split": "test",
+      "task_type": "relaxation",
+      "hops": 3,
+      "query": "100元以内、UPF100+、轻到120g以内的防晒衣",
+      "initial_input": {
+        "sub_category": "sun_protection_clothing",
+        "max_price": 100.0,
+        "hard_constraints": [
+          {
+            "key": "upf",
+            "op": ">=",
+            "value": 100
+          },
+          {
+            "key": "weight_g",
+            "op": "<=",
+            "value": 120
+          }
+        ],
+        "require_soft_strict": false
+      },
+      "optimal_answers": [
+        "SKU-APP-022",
+        "SKU-APP-021"
+      ],
+      "valid_answers": [
+        "SKU-APP-022",
+        "SKU-APP-021"
+      ],
+      "rationale": "C8冲突图松弛：Path A选SKU-APP-021，Path B保预算选SKU-APP-022。"
+    },
+    {
+      "id": "TEST-AFT-08",
+      "split": "test",
+      "task_type": "aftersales",
+      "hops": 2,
+      "query": "订单ORD-20261001-011状态为refunded已退款，再次申请7天退货与价保",
+      "facts": {
+        "order_id": "ORD-20261001-011",
+        "order_status": "refunded",
+        "elapsed_hours": 100.0,
+        "is_opened": false,
+        "buyer_risk_level": "NORMAL"
+      },
+      "target_predicate": "return_eligibility",
+      "optimal_answers": [
+        "REJECT_NOT_SIGNED"
+      ],
+      "valid_answers": [
+        "REJECT_NOT_SIGNED",
+        "ALREADY_REFUNDED"
+      ],
+      "rationale": "已退款终态(refunded)阻断二次退货/价保套利。"
+    },
+    {
+      "id": "TEST-AFT-09",
+      "split": "test",
+      "task_type": "aftersales",
+      "hops": 3,
+      "query": "订单ORD-20261001-012签收24小时未拆封且带运费险与保价差价100元",
+      "facts": {
+        "order_id": "ORD-20261001-012",
+        "order_status": "delivered",
+        "elapsed_hours": 24.0,
+        "is_opened": false,
+        "has_freight_insurance": true,
+        "buyer_risk_level": "NORMAL"
+      },
+      "target_predicate": "aftersales_bundle",
+      "optimal_answers": [
+        "ELIGIBLE_7D_WITH_FREE_SHIPPING"
+      ],
+      "valid_answers": [
+        "ELIGIBLE_7D_WITH_FREE_SHIPPING"
+      ],
+      "rationale": "签收24h<=168h且未拆封且含运费险 -> 可退+极速免首重运费险。"
+    }
+  ]
+}

@@ -13,19 +13,35 @@ FastAPI 应用主入口 (app/main.py)
 from __future__ import annotations
 
 import json
+import secrets
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.config import DATA_DIR, ROOT_DIR, settings
 from app.core.chat_orchestrator import ShoppingAgentOrchestrator
-from app.core.rate_limiter import enforce_rate_limit, global_rate_limiter
-from app.core.security import get_current_admin, get_current_user_optional
+from app.core.rate_limiter import (
+    admin_login_rate_limiter,
+    enforce_rate_limit,
+    global_rate_limiter,
+    ip_hard_rate_limiter,
+    public_write_rate_limiter,
+)
+from app.core.security import (
+    decode_guest_session_token,
+    get_current_admin,
+    get_current_user_optional,
+    is_authenticated_admin,
+    set_guest_session_cookie,
+    validate_uploaded_image_base64,
+    verify_memory_session_access,
+    verify_memory_user_access,
+)
 from app.services.admin_analytics_service import (
     get_admin_analytics_service,
     get_static_constitution_metrics,
@@ -75,17 +91,15 @@ orchestrator = ShoppingAgentOrchestrator()
 analytics_service = get_admin_analytics_service()
 
 
-def _extract_client_ip(request: Request, explicit_ip: Optional[str] = None) -> str:
+def _extract_client_ip(request: Request) -> str:
     """
-    提取真实客户端 IP 并防御 X-Forwarded-For 伪造攻击：
-      1. 若显式指定 explicit_ip 则采纳（供本地仿真与测试）；
-      2. 校验直接连接的 Socket 客户端是否属于受信任代理白名单；
-      3. 仅当直连来源为受信任代理（如 127.0.0.1, ::1, 内网私有网段或测试客户端）时，才信任反代头 X-Forwarded-For / X-Real-IP；
-      4. 否则直接取直连客户端 IP，彻底阻断公网客户端伪造。
+    提取真实客户端 IP 并防御 X-Forwarded-For / 请求体伪造攻击：
+      1. 校验直接连接的 Socket 客户端是否属于受信任代理白名单；
+      2. 仅当直连来源为受信任代理（如 cloudflared 本地回环 127.0.0.1 / ::1 / 内网私网 / testclient）时：
+         - 优先采信 Cloudflare 边缘写入的 CF-Connecting-IP；
+         - 其次采信 X-Real-IP 或 X-Forwarded-For；
+      3. 否则直接取直连客户端 IP，绝不信任客户端请求体自报的 client_ip。
     """
-    if explicit_ip and explicit_ip.strip():
-        return explicit_ip.strip()
-
     remote_ip = request.client.host if request.client and request.client.host else "127.0.0.1"
     trusted_list = [p.strip() for p in settings.trusted_proxies.split(",") if p.strip()]
     is_trusted = (
@@ -93,10 +107,18 @@ def _extract_client_ip(request: Request, explicit_ip: Optional[str] = None) -> s
         or remote_ip == "testclient"
         or remote_ip.startswith("10.")
         or remote_ip.startswith("192.168.")
-        or (remote_ip.startswith("172.") and 16 <= int(remote_ip.split(".")[1]) <= 31)
+        or (
+            remote_ip.startswith("172.")
+            and len(remote_ip.split(".")) >= 2
+            and remote_ip.split(".")[1].isdigit()
+            and 16 <= int(remote_ip.split(".")[1]) <= 31
+        )
     )
 
     if is_trusted:
+        cf_ip = request.headers.get("CF-Connecting-IP")
+        if cf_ip and cf_ip.strip():
+            return cf_ip.strip()
         xff = request.headers.get("X-Forwarded-For")
         if xff:
             first_ip = xff.split(",")[0].strip()
@@ -109,73 +131,73 @@ def _extract_client_ip(request: Request, explicit_ip: Optional[str] = None) -> s
     return remote_ip
 
 
+class GuestSessionRequest(BaseModel):
+    new_session: bool = Field(default=False, description="是否保留用户画像并开启新对话会话")
+
+
 # ============================================================================
 # Pydantic 请求契约模型
 # ============================================================================
 class ChatStreamRequest(BaseModel):
     query: Optional[str] = Field(default=None, max_length=2000, description="用户输入的主查询文本（单次最多 2000 字符）")
     message: Optional[str] = Field(default=None, max_length=2000, description="兼容字段：用户消息文本（单次最多 2000 字符）")
-    session_id: str = Field(default="default-session", description="会话 ID")
-    tenant_id: str = Field(default="tenant_all", description="所属租户/店铺 ID")
-    user_id: Optional[str] = Field(default=None, description="可选当前操作用户的 user_id（用于 PBAC 细粒度校验）")
-    client_ip: Optional[str] = Field(default=None, description="可选显式传入的客户端 IP")
-    history: List[Dict[str, str]] = Field(default_factory=list, description="多轮对话历史")
-    refresh_jev: bool = Field(default=False, description="是否穿透 jev_cache.json 强制刷新远端 Jev")
+    session_id: str = Field(default="default-session", max_length=128, description="会话 ID")
+    tenant_id: str = Field(default="tenant_all", max_length=64, description="所属租户/店铺 ID")
+    user_id: Optional[str] = Field(default=None, max_length=128, description="可选用户 ID（受签名会话凭证保护）")
+    client_ip: Optional[str] = Field(default=None, max_length=64, description="已废弃字段：服务端忽略请求体自报 IP")
+    history: List[Dict[str, str]] = Field(default_factory=list, description="多轮对话历史（上限 40 条）")
+    refresh_jev: bool = Field(default=False, description="仅管理员生效：是否穿透 jev_cache.json 强制刷新远端 Jev")
     allow_remote_llm: bool = Field(default=True, description="是否调用远端 /v1/responses 生成模型")
-    allow_remote_embedding: bool = Field(default=False, description="是否调用远端 Embedding 接口")
+    allow_remote_embedding: bool = Field(default=False, description="仅管理员生效：是否调用远端 Embedding 接口")
     retrieval_mode: str = Field(
         default="hybrid_rrf",
+        max_length=32,
         description="检索模式：hybrid_rrf / bm25_only / dense_only",
     )
     image_base64: Optional[str] = Field(
         default=None,
-        description="可选：用户拍照或手机相册上传的图片 DataURL (data:image/jpeg;base64,...) 或纯 Base64 字符串",
+        max_length=5600000,
+        description="可选：用户拍照或手机相册上传的图片 DataURL (仅限 jpeg/png/webp, <=4MB)",
     )
-    # 预留 RTC 语音可选字段 (HANDOFF.md §2：预留语音入口字段，默认关闭)
+    enable_long_term_memory: bool = Field(default=True, description="是否开启分层持久化会话账本与跨会话用户偏好记忆")
+    enable_kg_reasoning: bool = Field(default=True, description="是否开启领域知识图谱因果机制推导与Trade-off矩阵卡")
     voice_input_enabled: bool = Field(default=False, description="可选 RTC 语音输入开关（默认关闭）")
-    rtc_room_id: Optional[str] = Field(default=None, description="可选火山 RTC 房间号预留字段")
+    rtc_room_id: Optional[str] = Field(default=None, max_length=64, description="可选火山 RTC 房间号预留字段")
+
+    @field_validator("history")
+    @classmethod
+    def _validate_history(cls, v: List[Dict[str, str]]) -> List[Dict[str, str]]:
+        if len(v) > settings.max_history_messages:
+            raise ValueError(f"history 最多允许携带 {settings.max_history_messages} 条历史消息")
+        for item in v:
+            content = str(item.get("content", ""))
+            if len(content) > settings.max_history_item_chars:
+                raise ValueError(f"单条 history 消息长度不得超过 {settings.max_history_item_chars} 字符")
+        return v
 
 
 class AftersalesEvalRequest(BaseModel):
-    order_id: Optional[str] = Field(default=None, description="订单号，如 ORD-20261001-002")
-    scenario: str = Field(default="auto", description="核验场景：auto / return_7d / price_guarantee")
-    reference_time: Optional[str] = Field(default=None, description="带 UTC 时区偏移的 ISO-8601 基准时间")
-    query_text: Optional[str] = Field(default=None, description="自然语言查询文本")
-    user_id: Optional[str] = Field(default=None, description="可选当前用户的 user_id（用于 PBAC 细粒度校验）")
+    order_id: Optional[str] = Field(default=None, max_length=64, description="订单号，如 ORD-20261001-002")
+    scenario: str = Field(default="auto", max_length=32, description="核验场景：auto / return_7d / price_guarantee")
+    reference_time: Optional[str] = Field(default=None, max_length=64, description="带 UTC 时区偏移的 ISO-8601 基准时间")
+    query_text: Optional[str] = Field(default=None, max_length=500, description="自然语言查询文本")
+    user_id: Optional[str] = Field(default=None, max_length=128, description="已废弃：服务端仅采信已验签 JWT/凭证身份")
 
 
 class CustomerFeedbackRequest(BaseModel):
-    message_id: str = Field(..., description="绑定的助手消息唯一 ID")
-    session_id: Optional[str] = Field(default=None, description="会话 ID")
-    tenant_id: Optional[str] = Field(default="tenant_all", description="租户 ID")
-    rating: str = Field(..., description="评价类型：like (点赞) / dislike (点踩)")
-    reason_tags: List[str] = Field(default_factory=list, description="点踩/点赞快捷原因标签")
-    comment: str = Field(default="", description="用户补充评价说明")
-    user_query: Optional[str] = Field(default=None, description="可选传入的用户原始提问")
-    assistant_response: Optional[str] = Field(default=None, description="可选传入的助手回答摘要")
+    message_id: str = Field(..., min_length=1, max_length=80, description="绑定的助手消息唯一 ID")
+    session_id: Optional[str] = Field(default=None, max_length=128, description="会话 ID")
+    tenant_id: Optional[str] = Field(default="tenant_all", max_length=64, description="租户 ID")
+    rating: str = Field(..., max_length=16, description="评价类型：like (点赞) / dislike (点踩)")
+    reason_tags: List[str] = Field(default_factory=list, max_length=10, description="点踩/点赞快捷原因标签")
+    comment: str = Field(default="", max_length=500, description="用户补充评价说明")
+    user_query: Optional[str] = Field(default=None, max_length=500, description="可选传入的用户原始提问")
+    assistant_response: Optional[str] = Field(default=None, max_length=1000, description="可选传入的助手回答摘要")
 
 
 class AdminLoginRequest(BaseModel):
-    username: str = Field(default="admin", description="管理员账号")
-    password: str = Field(default="admin123", description="管理员密码")
-
-
-class TenantUpsertRequest(BaseModel):
-    tenant_id: Optional[str] = Field(default=None, description="租户 ID（新建可不填自动生成）")
-    tenant_name: str = Field(..., description="租户/店铺名称")
-    brand_subtitle: str = Field(default="惠购官方首席选品顾问", description="C端顶部副标题")
-    allowed_categories: List[str] = Field(
-        default_factory=lambda: ["3c", "apparel", "beauty"],
-        description="允许检索的大类列表：3c / apparel / beauty",
-    )
-    rpm_limit: int = Field(default=120, ge=1, le=10000, description="每分钟请求配额上限")
-    daily_token_quota: int = Field(default=2000000, ge=1000, description="每日 Token 配额上限")
-    status: str = Field(default="active", description="状态：active / suspended")
-    welcome_message: str = Field(
-        default="您好！我是惠购官方首席选品顾问，随时为您推荐严选好物或核验订单售后。",
-        description="C端自定义欢迎语",
-    )
-    theme_accent: str = Field(default="#38bdf8", description="C端主题高亮色")
+    username: str = Field(..., min_length=1, max_length=64, description="管理员账号")
+    password: str = Field(..., min_length=1, max_length=128, description="管理员密码")
 
 
 class FeedbackUpdateRequest(BaseModel):
@@ -190,10 +212,10 @@ class HandoffUpdateRequest(BaseModel):
 
 
 class WishlistSubmitRequest(BaseModel):
-    missing_item: str = Field(..., description="缺货品类或商品名称")
-    user_query: str = Field(default="", description="用户原始提问")
-    session_id: str = Field(default="huigou-session", description="会话 ID")
-    expected_budget: str = Field(default="", description="用户期望价格区间")
+    missing_item: str = Field(..., min_length=1, max_length=120, description="缺货品类或商品名称")
+    user_query: str = Field(default="", max_length=500, description="用户原始提问")
+    session_id: str = Field(default="huigou-session", max_length=128, description="会话 ID")
+    expected_budget: str = Field(default="", max_length=80, description="用户期望价格区间")
     user_subscribed: bool = Field(default=True, description="是否订阅到货通知")
 
 
@@ -253,31 +275,90 @@ async def health_check() -> Dict[str, Any]:
 
 @app.get("/api/v1/catalog/summary")
 async def catalog_summary() -> Dict[str, Any]:
-    """返回 60 SKU 目录与 5 组冲突对概览供前端看板展示。"""
+    """返回 110 SKU 目录、22 子类目与 8 组冲突对概览供前端看板展示。"""
     return {
         "total_skus": len(orchestrator.rag_engine.catalog),
+        "sub_category_count": len(orchestrator.rag_engine.spec_registry.get("sub_categories", {})),
         "sub_categories": list(orchestrator.rag_engine.spec_registry.get("sub_categories", {}).keys()),
-        "conflict_pairs_count": len(orchestrator.order_tools.orders),
+        "conflict_pairs_count": 8,
+        "orders_count": len(orchestrator.order_tools.orders),
     }
 
 
-@app.get("/api/v1/tenants/public")
-async def list_public_tenants_endpoint() -> Dict[str, Any]:
-    """供向后兼容读取可用租户列表（隐藏敏感 AppKey）。"""
-    all_tenants = analytics_service.list_tenants()
-    public_list = [
-        {
-            "tenant_id": t["tenant_id"],
-            "tenant_name": t["tenant_name"],
-            "brand_subtitle": t["brand_subtitle"],
-            "allowed_categories": t["allowed_categories"],
-            "status": t["status"],
-            "welcome_message": t["welcome_message"],
-            "theme_accent": t["theme_accent"],
+@app.post("/api/v1/auth/guest-session")
+async def create_or_refresh_guest_session_endpoint(
+    request: Request,
+    response: Response,
+    req: Optional[GuestSessionRequest] = None,
+) -> Dict[str, Any]:
+    """签发或续期服务端加密签名的 C 端访客会话 Cookie（防跨会话/跨用户 IDOR）。"""
+    client_ip = _extract_client_ip(request)
+    enforce_rate_limit(f"pubwrite:{client_ip}", limiter=public_write_rate_limiter)
+
+    new_session = bool(req and req.new_session)
+    existing = decode_guest_session_token(request)
+    if existing and not new_session:
+        session_id = str(existing.get("session_id") or f"hg-ses-{secrets.token_hex(12)}")
+        user_id = str(existing.get("user_id") or f"hg-usr-{secrets.token_hex(12)}")
+        session_ids = list(existing.get("session_ids") or [session_id])
+    elif existing and new_session:
+        user_id = str(existing.get("user_id") or f"hg-usr-{secrets.token_hex(12)}")
+        session_id = f"hg-ses-{secrets.token_hex(12)}"
+        session_ids = list(existing.get("session_ids") or []) + [session_id]
+    else:
+        user_id = f"hg-usr-{secrets.token_hex(12)}"
+        session_id = f"hg-ses-{secrets.token_hex(12)}"
+        session_ids = [session_id]
+
+    set_guest_session_cookie(response, session_id=session_id, user_id=user_id, request=request, session_ids=session_ids)
+    return {"status": "ok", "session_id": session_id, "user_id": user_id}
+
+
+@app.get("/api/v1/memory/session/{session_id}")
+async def get_session_memory_endpoint(session_id: str, request: Request) -> Dict[str, Any]:
+    """获取当前会话的分层记忆账本与归档摘要快照（严格校验归属会话凭证或管理员身份）。"""
+    await verify_memory_session_access(request, session_id)
+    snap = orchestrator.memory_store.get_session_snapshot(session_id)
+    if not snap:
+        return {
+            "session_id": session_id,
+            "turn_count": 0,
+            "ledger": None,
+            "turn_digests": [],
+            "archived_turns_count": 0,
         }
-        for t in all_tenants
-    ]
-    return {"tenants": public_list}
+    return snap
+
+
+@app.delete("/api/v1/memory/session/{session_id}")
+async def delete_session_memory_endpoint(session_id: str, request: Request) -> Dict[str, Any]:
+    """一键清空指定会话的工作记忆账本（严格校验归属会话凭证或管理员身份）。"""
+    await verify_memory_session_access(request, session_id)
+    orchestrator.memory_store.clear_session(session_id)
+    return {"status": "ok", "session_id": session_id}
+
+
+@app.get("/api/v1/memory/preferences")
+async def get_user_preferences_endpoint(
+    request: Request,
+    user_id: str = Query(..., max_length=128, description="用户 ID"),
+) -> Dict[str, Any]:
+    """查询用户可控的跨会话偏好与避坑禁忌画像（严格校验用户归属凭证或管理员身份）。"""
+    await verify_memory_user_access(request, user_id)
+    prefs = orchestrator.memory_store.get_user_preferences(user_id)
+    return {"user_id": user_id, "preferences": prefs}
+
+
+@app.delete("/api/v1/memory/preferences")
+async def delete_user_preferences_endpoint(
+    request: Request,
+    user_id: str = Query(..., max_length=128, description="用户 ID"),
+    pref_key: Optional[str] = Query(default=None, max_length=64, description="可选仅清除单个偏好键"),
+) -> Dict[str, Any]:
+    """一键擦除用户的跨会话长期偏好与禁忌画像（严格校验用户归属凭证或管理员身份）。"""
+    await verify_memory_user_access(request, user_id)
+    deleted = orchestrator.memory_store.clear_user_preferences(user_id, pref_key=pref_key)
+    return {"status": "ok", "user_id": user_id, "deleted": deleted}
 
 
 @app.post("/api/v1/wishlist")
@@ -287,6 +368,7 @@ async def submit_wishlist_hook_endpoint(
 ) -> Dict[str, Any]:
     """C 端「惠购」缺货品类心愿单登记钩子：用户遇到暂无的商品时一键登记上架提醒。"""
     client_ip = _extract_client_ip(request)
+    enforce_rate_limit(f"pubwrite:{client_ip}", limiter=public_write_rate_limiter)
     record = analytics_service.record_wishlist_hook(
         missing_item=req.missing_item,
         user_query=req.user_query,
@@ -303,8 +385,9 @@ async def submit_customer_feedback_endpoint(
     req: CustomerFeedbackRequest,
     request: Request,
 ) -> Dict[str, Any]:
-    """C 端客户对单条助手回答进行 👍 (`like`) 或 👎 (`dislike`) 评价并实时同步至 Admin 反馈中心。"""
+    """C 端客户对单条助手回答进行评价并实时同步至 Admin 反馈中心。"""
     client_ip = _extract_client_ip(request)
+    enforce_rate_limit(f"pubwrite:{client_ip}", limiter=public_write_rate_limiter)
     try:
         record = analytics_service.submit_feedback(
             message_id=req.message_id,
@@ -323,9 +406,18 @@ async def submit_customer_feedback_endpoint(
 
 
 @app.get("/api/v1/orders/{order_id}")
-async def get_order_status_endpoint(order_id: str) -> Dict[str, Any]:
-    """只读订单物流状态查询接口。"""
-    res = query_order_status(order_id=order_id)
+async def get_order_status_endpoint(order_id: str, request: Request) -> Dict[str, Any]:
+    """只读订单物流状态查询接口（强制校验已认证用户或管理员凭证，防御 IDOR 枚举）。"""
+    auth_user = await get_current_user_optional(request)
+    if not auth_user:
+        raise HTTPException(
+            status_code=401,
+            detail="未授权访问：查询订单物流详情需提供有效的登录凭证",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    res = query_order_status(order_id=order_id, current_user=auth_user, strict_pbac=True)
+    if res.get("forbidden"):
+        raise HTTPException(status_code=403, detail=res.get("message") or "权限拒绝：禁止跨用户访问他人订单")
     if not res.get("found"):
         raise HTTPException(status_code=404, detail=res.get("error", "Order not found"))
     return res
@@ -333,18 +425,22 @@ async def get_order_status_endpoint(order_id: str) -> Dict[str, Any]:
 
 @app.post("/api/v1/aftersales/evaluate")
 async def evaluate_aftersales_endpoint(req: AftersalesEvalRequest, request: Request) -> Dict[str, Any]:
-    """只读确定性售后/价保资格核验接口（严格集成 PBAC 越权拦截与身份隔离）。"""
+    """只读确定性售后/价保资格核验接口（严格校验已验签 JWT/管理员凭证，绝不信任请求体自报 user_id）。"""
     auth_user = await get_current_user_optional(request)
-    effective_user = auth_user or ({"user_id": req.user_id} if req.user_id else None)
-    strict_pbac = bool(effective_user)
+    if not auth_user:
+        raise HTTPException(
+            status_code=401,
+            detail="未授权访问：售后与价保资格核验需提供有效登录凭证",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
     try:
         res = evaluate_aftersales_eligibility(
             order_id=req.order_id,
             scenario=req.scenario,
             reference_time=req.reference_time,
             query_text=req.query_text,
-            current_user=effective_user,
-            strict_pbac=strict_pbac,
+            current_user=auth_user,
+            strict_pbac=True,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -363,43 +459,103 @@ async def chat_stream_endpoint(req: ChatStreamRequest, request: Request) -> Stre
     """
     user_query = (req.query or req.message or "").strip()
     has_image = bool(req.image_base64 and req.image_base64.strip())
+    validated_image: Optional[str] = None
+    if has_image and req.image_base64:
+        mime_type, raw_b64 = validate_uploaded_image_base64(req.image_base64)
+        validated_image = f"data:{mime_type};base64,{raw_b64}"
     if not user_query and has_image:
         user_query = "请帮我识别这张图片中的商品并推荐合适的款式"
     if not user_query:
         raise HTTPException(status_code=422, detail="Field 'query' (or 'message') must not be empty.")
 
-    real_client_ip = _extract_client_ip(request, explicit_ip=req.client_ip)
+    # 1. 真实 IP 提取（彻底忽略请求体自报的 req.client_ip）
+    real_client_ip = _extract_client_ip(request)
     user_agent = request.headers.get("User-Agent", "Mozilla/5.0 (iPhone; CPU iPhone OS 27_0 like Mac OS X)")
 
-    # 阶段一安全网关：20 RPM 内存滑动窗口频控门禁 (IP + User/Session 复合维度)
+    # 2. 身份提取（PBAC 仅采信已验签 JWT/管理员凭证，禁止未认证请求体 user_id 提权）
     auth_user = await get_current_user_optional(request)
-    effective_user = auth_user or ({"user_id": req.user_id} if req.user_id else None)
-    strict_pbac = bool(effective_user)
+    is_admin = bool(auth_user and auth_user.get("role") in ("super_admin", "admin", "tenant_admin"))
+    guest_claims = decode_guest_session_token(request)
 
-    if effective_user and effective_user.get("user_id"):
-        rate_key = f"user:{effective_user['user_id']}"
-    elif req.session_id and req.session_id != "default-session":
-        rate_key = f"session:{real_client_ip}:{req.session_id}"
+    # 3. 确定受保护的会话 ID 与长期偏好用户 ID（防会话固定/跨用户窃取）
+    req_sid = (req.session_id or "default-session").strip()
+    req_uid = (req.user_id or "").strip() or None
+    issue_guest_cookie = False
+    cookie_session_ids: List[str] = []
+
+    if is_admin:
+        effective_session_id = req_sid
+        memory_user_id = req_uid
+    elif auth_user:
+        effective_session_id = req_sid
+        memory_user_id = str(auth_user.get("user_id") or auth_user.get("sub") or "") or None
+    elif guest_claims:
+        guest_uid = str(guest_claims.get("user_id") or "")
+        guest_sids = list(guest_claims.get("session_ids") or [])
+        if guest_claims.get("session_id") and guest_claims["session_id"] not in guest_sids:
+            guest_sids.append(str(guest_claims["session_id"]))
+        memory_user_id = guest_uid or None
+        if req_sid in guest_sids or orchestrator.memory_store.load_ledger(req_sid) is None:
+            effective_session_id = req_sid
+            if req_sid not in guest_sids:
+                guest_sids.append(req_sid)
+                issue_guest_cookie = True
+                cookie_session_ids = guest_sids
+        else:
+            # 试图挂载他人的已有 session_id -> 回退至当前访客已签发的稳定会话，防止刷出无限随机 session
+            fallback_sid = str(guest_claims.get("session_id") or "")
+            if fallback_sid:
+                effective_session_id = fallback_sid
+            else:
+                effective_session_id = f"hg-ses-{secrets.token_hex(12)}"
+                guest_sids.append(effective_session_id)
+                issue_guest_cookie = True
+                cookie_session_ids = guest_sids
     else:
-        rate_key = f"ip:{real_client_ip}"
-    enforce_rate_limit(rate_key)
+        # 无 Cookie 首次调用：仅当目标 session_id/user_id 均尚未被他人占用时绑定并下发 HttpOnly 签名 Cookie
+        session_taken = req_sid != "default-session" and orchestrator.memory_store.load_ledger(req_sid) is not None
+        effective_session_id = f"hg-ses-{secrets.token_hex(12)}" if session_taken else req_sid
+        if req_uid:
+            uid_taken = bool(orchestrator.memory_store.get_user_preferences(req_uid))
+            memory_user_id = None if uid_taken else req_uid
+        else:
+            memory_user_id = f"hg-usr-{secrets.token_hex(12)}"
+        issue_guest_cookie = True
+        cookie_session_ids = [effective_session_id]
+
+    # 4. 双层不可绕过频控：会话/已认证用户 20 RPM + 强制 IP 硬顶 40 RPM
+    if auth_user and (auth_user.get("user_id") or auth_user.get("sub")):
+        session_rate_key = f"user:{auth_user.get('user_id') or auth_user.get('sub')}"
+    elif effective_session_id and effective_session_id != "default-session":
+        session_rate_key = f"session:{real_client_ip}:{effective_session_id}"
+    else:
+        session_rate_key = f"ip_anon:{real_client_ip}"
+    enforce_rate_limit(session_rate_key, limiter=global_rate_limiter)
+    enforce_rate_limit(f"ip:{real_client_ip}", limiter=ip_hard_rate_limiter)
+
+    # 5. 非管理员锁定高成本调试开关，防止公网穿透缓存刷上游额度
+    effective_refresh_jev = bool(req.refresh_jev) if is_admin else False
+    effective_remote_embedding = bool(req.allow_remote_embedding) if is_admin else False
 
     sse_generator = orchestrator.stream_chat(
         query=user_query,
-        session_id=req.session_id,
+        session_id=effective_session_id,
         history=req.history,
-        refresh_jev=req.refresh_jev,
+        refresh_jev=effective_refresh_jev,
         allow_remote_llm=req.allow_remote_llm,
-        allow_remote_embedding=req.allow_remote_embedding,
+        allow_remote_embedding=effective_remote_embedding,
         retrieval_mode=req.retrieval_mode,
-        tenant_id=req.tenant_id or "tenant_all",
+        tenant_id=req.tenant_id or "platform_huigou",
         client_ip=real_client_ip,
         user_agent=user_agent,
-        image_base64=req.image_base64,
-        current_user=effective_user,
-        strict_pbac=strict_pbac,
+        image_base64=validated_image,
+        current_user=auth_user,
+        strict_pbac=bool(auth_user),
+        user_id=memory_user_id,
+        enable_long_term_memory=req.enable_long_term_memory,
+        enable_kg_reasoning=req.enable_kg_reasoning,
     )
-    return StreamingResponse(
+    streaming_resp = StreamingResponse(
         sse_generator,
         media_type="text/event-stream",
         headers={
@@ -408,17 +564,28 @@ async def chat_stream_endpoint(req: ChatStreamRequest, request: Request) -> Stre
             "X-Accel-Buffering": "no",
         },
     )
+    if issue_guest_cookie and memory_user_id:
+        set_guest_session_cookie(
+            streaming_resp,
+            session_id=effective_session_id,
+            user_id=memory_user_id,
+            request=request,
+            session_ids=cookie_session_ids,
+        )
+    return streaming_resp
 
 
 # ============================================================================
 # Admin 管理后台统计与治理 API (/api/v1/admin/*)
 # ============================================================================
 @app.post("/api/v1/admin/login")
-async def admin_login_endpoint(req: AdminLoginRequest) -> Dict[str, Any]:
-    """管理员登录接口（内置演示账号 admin / admin123）。"""
+async def admin_login_endpoint(req: AdminLoginRequest, request: Request) -> Dict[str, Any]:
+    """管理员登录接口（带 IP 防爆破限流与 PBKDF2 校验）。"""
+    client_ip = _extract_client_ip(request)
+    enforce_rate_limit(f"admin_login:{client_ip}", limiter=admin_login_rate_limiter)
     auth_res = analytics_service.authenticate_admin(req.username, req.password)
     if not auth_res:
-        raise HTTPException(status_code=401, detail="管理员账号或密码错误（默认演示账号：admin / admin123）")
+        raise HTTPException(status_code=401, detail="管理员账号或密码错误")
     return {"status": "ok", **auth_res}
 
 
@@ -431,27 +598,20 @@ async def admin_dashboard_endpoint(
     return analytics_service.get_dashboard_overview(tenant_id=tenant_id, days=days)
 
 
-@app.get("/api/v1/admin/tenants", dependencies=[Depends(get_current_admin)])
-async def admin_list_tenants_endpoint() -> Dict[str, Any]:
-    """管理后台模块②：获取全部店铺租户配置与实时配额消耗。"""
-    return {"tenants": analytics_service.list_tenants()}
+@app.get("/api/v1/admin/kg-stats", dependencies=[Depends(get_current_admin)])
+async def admin_kg_stats_endpoint() -> Dict[str, Any]:
+    """管理后台新增模块：领域知识图谱与机理统计看板。"""
+    from app.reasoning.domain_kg import get_domain_kg
+
+    return get_domain_kg().get_stats()
 
 
-@app.post("/api/v1/admin/tenants", dependencies=[Depends(get_current_admin)])
-async def admin_upsert_tenant_endpoint(req: TenantUpsertRequest) -> Dict[str, Any]:
-    """管理后台模块②：新增或更新店铺租户（支持动态修改品类权限、配额、状态与欢迎语）。"""
-    tenant = analytics_service.create_or_update_tenant(req.model_dump())
-    return {"status": "ok", "tenant": tenant}
-
-
-@app.post("/api/v1/admin/tenants/{tenant_id}/rotate-key", dependencies=[Depends(get_current_admin)])
-async def admin_rotate_tenant_key_endpoint(tenant_id: str) -> Dict[str, Any]:
-    """管理后台模块②：一键轮换指定店铺租户的 AppKey。"""
-    try:
-        tenant = analytics_service.rotate_tenant_app_key(tenant_id)
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    return {"status": "ok", "tenant": tenant}
+@app.get("/api/v1/admin/hallucination-audits", dependencies=[Depends(get_current_admin)])
+async def admin_hallucination_audits_endpoint(
+    limit: int = Query(default=50, ge=1, le=200),
+) -> Dict[str, Any]:
+    """管理后台新增模块：在线 L3 运行时幻觉拦截与自愈审计记录。"""
+    return analytics_service.get_hallucination_audits(limit=limit)
 
 
 @app.get("/api/v1/admin/conversations", dependencies=[Depends(get_current_admin)])
@@ -690,10 +850,13 @@ async def admin_eval_attribution_stats_endpoint() -> Dict[str, Any]:
 @app.post("/api/v1/admin/eval/trigger", dependencies=[Depends(get_current_admin)])
 async def admin_eval_trigger_endpoint(req: EvalTriggerRequest) -> Dict[str, Any]:
     """管理后台评测中心：一键异步触发全量自动化评测（支持快速沙箱与实机测试模式）。"""
-    task_id = analytics_service.trigger_eval_run(
-        mode=req.mode,
-        scenario_filter=req.scenario_filter,
-    )
+    try:
+        task_id = analytics_service.trigger_eval_run(
+            mode=req.mode,
+            scenario_filter=req.scenario_filter,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {
         "status": "started",
         "task_id": task_id,

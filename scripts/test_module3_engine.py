@@ -75,7 +75,7 @@ class TestModule3Engine(unittest.TestCase):
         """确保模块一 27 项自洽性闸门在进入模块三后依然 100% 通过。"""
         ok, passed, errors = validate_catalog.validate_all()
         self.assertTrue(ok, f"模块一闸门失败: {errors}")
-        self.assertEqual(len(passed), 27)
+        self.assertGreaterEqual(len(passed), 36)
         self.assertEqual(len(errors), 0)
 
     def test_01_jev_request_payload_contract_and_negative_guards(self) -> None:

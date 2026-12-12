@@ -51,7 +51,10 @@ class TestStage2H5Frontend(unittest.TestCase):
             self.h5_dir / "src" / "main.jsx",
             self.h5_dir / "src" / "App.jsx",
             self.h5_dir / "src" / "utils" / "streamSanitizer.jsx",
-            self.h5_dir / "src" / "styles" / "ios27-glass.css",
+            self.h5_dir / "src" / "styles" / "huigou-mobile.css",
+            self.h5_dir / "src" / "components" / "KGCausalCard.jsx",
+            self.h5_dir / "src" / "components" / "TradeoffMatrixCard.jsx",
+            self.h5_dir / "src" / "components" / "MemoryDrawer.jsx",
             self.dist_dir / "index.html",
         ]
         for fpath in required_files:
@@ -61,12 +64,13 @@ class TestStage2H5Frontend(unittest.TestCase):
         self.assertIn("/h5/assets/", dist_html)
         self.assertTrue("惠购" in dist_html or "千问智能导购" in dist_html)
 
-    def test_02_ios27_glassmorphism_css_contract(self) -> None:
-        """验证反 AI 味与千问清爽风格规范：OKLCH 调色盘、语义变量、横滑卡片吸附。"""
-        css_text = (self.h5_dir / "src" / "styles" / "ios27-glass.css").read_text(
+    def test_02_huigou_mobile_css_contract(self) -> None:
+        """验证 SDD DESIGN.md 样式规范：零毛玻璃、OKLCH 调色盘、语义变量、横滑卡片吸附。"""
+        css_text = (self.h5_dir / "src" / "styles" / "huigou-mobile.css").read_text(
             encoding="utf-8"
         )
-        self.assertTrue("--accent" in css_text or "--tenant-accent" in css_text)
+        self.assertNotIn("backdrop-filter", css_text)
+        self.assertIn("--accent", css_text)
         self.assertIn("oklch(", css_text)
         self.assertIn("--bg:", css_text)
         self.assertIn("--surface:", css_text)
@@ -105,11 +109,12 @@ class TestStage2H5Frontend(unittest.TestCase):
         self.assertIn("text/html", h5_resp.headers.get("content-type", ""))
         self.assertIn("/h5/assets/", h5_resp.text)
 
-        # 拉取公共租户列表
+        # 已下线多租户接口验证 404，并验证长期/会话记忆接口可达
         t_resp = self.client.get("/api/v1/tenants/public")
-        self.assertEqual(t_resp.status_code, 200)
-        tenants = t_resp.json()["tenants"]
-        self.assertGreaterEqual(len(tenants), 1)
+        self.assertEqual(t_resp.status_code, 404)
+        m_resp = self.client.get("/api/v1/memory/session/stage2-check")
+        self.assertEqual(m_resp.status_code, 200)
+        self.assertIn("turn_count", m_resp.json())
 
 
 if __name__ == "__main__":

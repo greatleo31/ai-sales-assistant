@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 
 export default function ProductImagePreview({
   src,
@@ -59,45 +60,47 @@ export default function ProductImagePreview({
         )}
       </button>
 
-      {isOpen && (
-        <div
-          className="hg-image-preview-overlay"
-          role="dialog"
-          aria-modal="true"
-          aria-label={`${alt}大图预览`}
-          onClick={(event) => {
-            if (event.target === event.currentTarget) {
-              closePreview();
-            }
-          }}
-        >
-          <div className="hg-image-preview-panel">
-            <button
-              type="button"
-              className="hg-image-preview-close"
-              aria-label="关闭图片预览"
-              onClick={closePreview}
-            >
-              ×
-            </button>
+      {isOpen &&
+        createPortal(
+          <div
+            className="hg-image-preview-overlay"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`${alt}大图预览`}
+            onClick={(event) => {
+              if (event.target === event.currentTarget) {
+                closePreview();
+              }
+            }}
+          >
+            <div className="hg-image-preview-panel">
+              <button
+                type="button"
+                className="hg-image-preview-close"
+                aria-label="关闭图片预览"
+                onClick={closePreview}
+              >
+                ×
+              </button>
 
-            {previewError ? (
-              <p role="alert">商品大图加载失败。</p>
-            ) : (
-              <img
-                src={src}
-                alt={alt}
-                className="hg-image-preview-large"
-                onError={() => setPreviewError(true)}
-              />
-            )}
+              {previewError ? (
+                <p role="alert">商品大图加载失败。</p>
+              ) : (
+                <img
+                  src={src}
+                  alt={alt}
+                  className="hg-image-preview-large"
+                  onError={() => setPreviewError(true)}
+                />
+              )}
 
-            <p className="hg-image-preview-caption">
-              {alt}
-            </p>
-          </div>
-        </div>
-      )}
+              <p className="hg-image-preview-caption">
+                {alt}
+              </p>
+            </div>
+          </div>,
+          document.body
+        )}
     </>
   );
 }

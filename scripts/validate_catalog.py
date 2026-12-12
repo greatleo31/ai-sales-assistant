@@ -66,14 +66,25 @@ CANONICAL_SPEC_OPS: Dict[Tuple[str, str], str] = {
     ("b5_serum", "volume_ml"): ">=",
     ("salicylic_pads", "concentration_pct"): "<=",
     ("lip_balm", "volume_ml"): ">=",
+    ("smart_watch", "battery_days"): ">=",
+    ("smart_watch", "waterproof_atm"): ">=",
+    ("smart_watch", "weight_g"): "<=",
+    ("wireless_mouse", "dpi"): ">=",
+    ("wireless_mouse", "weight_g"): "<=",
+    ("wireless_mouse", "connectivity"): "==",
+    ("sun_protection_clothing", "upf"): ">=",
+    ("sun_protection_clothing", "weight_g"): "<=",
+    ("toner_lotion", "key_ingredient"): "==",
+    ("toner_lotion", "skin_type"): "==",
+    ("toner_lotion", "volume_ml"): ">=",
 }
 
 ALLOWED_OPS = {"<=", ">=", "=="}
 # 受控基准总配额（随 spec_registry.json 子类目扩展同步维护：3c_digital 25+5=30 / apparel 20 / beauty 15）
-EXPECTED_SUB_CATEGORY_COUNT = 18
-EXPECTED_SKU_COUNT = 65
-EXPECTED_CATEGORY_COUNTS: Dict[str, int] = {"3c_digital": 30, "apparel": 20, "beauty": 15}
-EXPECTED_QUOTA_SUMMARY = "30+20+15=65"
+EXPECTED_SUB_CATEGORY_COUNT = 22
+EXPECTED_SKU_COUNT = 110
+EXPECTED_CATEGORY_COUNTS: Dict[str, int] = {"3c_digital": 48, "apparel": 32, "beauty": 30}
+EXPECTED_QUOTA_SUMMARY = "48+32+30=110"
 ALLOWED_ORDER_STATUSES = {"pending", "shipped", "delivered", "refunded"}
 REQUIRED_SEED_ORDER_IDS = {
     "ORD-20261001-001",
@@ -172,6 +183,10 @@ CANONICAL_SUB_DISPLAY_LABELS: Dict[str, str] = {
     "b5_serum": "B5修护精华液",
     "salicylic_pads": "水杨酸棉片",
     "lip_balm": "润唇膏",
+    "smart_watch": "智能运动手表",
+    "wireless_mouse": "无线轻量化鼠标",
+    "sun_protection_clothing": "户外防晒服",
+    "toner_lotion": "修护舒缓爽肤水",
 }
 
 CANONICAL_ENUM_DISPLAY_LABELS: Dict[Tuple[str, str, str], str] = {
@@ -213,6 +228,17 @@ CANONICAL_ENUM_DISPLAY_LABELS: Dict[Tuple[str, str, str], str] = {
     ("bone_conduction_earphone", "waterproof_rating", "ipx8"): "IPX8",
     ("bone_conduction_earphone", "wearing_type", "bone_conduction"): "骨传导式",
     ("bone_conduction_earphone", "wearing_type", "neckband_in_ear"): "颈挂入耳式",
+    ("wireless_mouse", "connectivity", "tri_mode"): "三模连接",
+    ("wireless_mouse", "connectivity", "dual_24g_bt"): "双模无线",
+    ("wireless_mouse", "connectivity", "wired"): "有线连接",
+    ("toner_lotion", "key_ingredient", "centella"): "积雪草提取物",
+    ("toner_lotion", "key_ingredient", "ceramide_np"): "神经酰胺NP",
+    ("toner_lotion", "key_ingredient", "hyaluronic_acid"): "透明质酸(玻尿酸)",
+    ("toner_lotion", "key_ingredient", "vitamin_b5"): "维生素B5(泛醇)",
+    ("toner_lotion", "skin_type", "dry_sensitive"): "干敏肌",
+    ("toner_lotion", "skin_type", "oily_acne"): "油痘肌",
+    ("toner_lotion", "skin_type", "combination"): "混合肌",
+    ("toner_lotion", "skin_type", "neutral"): "中性肌",
 }
 
 
@@ -501,6 +527,14 @@ def evaluate_order_eligibility(
 
     status = order["order_status"]
     is_opened = bool(order["is_opened"])
+    if status == "refunded":
+        return {
+            "return_7d_eligible": False,
+            "return_7d_reason_code": "ALREADY_REFUNDED",
+            "price_guarantee_15d_eligible": False,
+            "price_guarantee_15d_reason_code": "ALREADY_REFUNDED",
+            "price_diff_amount": 0.0,
+        }
 
     # 1. 7天无理由退货判定 (RULE-AFTER-001)
     return_window_hours = float(aftersales_rule["window_hours"])
@@ -1463,29 +1497,34 @@ def validate_all(data_dir: Optional[Path] = None) -> Tuple[bool, List[str], List
                     fact_isolation_ok = False
 
     if price_contract_ok:
-        passed_checks.append("全部 60 条 SKU 满足 0 < final_price <= original_price 纯数值契约")
+        passed_checks.append(f"全部 {EXPECTED_SKU_COUNT} 条 SKU 满足 0 < final_price <= original_price 纯数值契约")
     if spec_contract_ok:
-        passed_checks.append("全部 60 条 SKU 的字段类型、离散整数、数值范围、封闭枚举、物理量纲(S3/F3)与数值文本同步(F1) 100% 通过")
+        passed_checks.append(f"全部 {EXPECTED_SKU_COUNT} 条 SKU 的字段类型、离散整数、数值范围、封闭枚举、物理量纲(S3/F3)与数值文本同步(F1) 100% 通过")
     if fact_isolation_ok:
-        passed_checks.append("全部 60 条 SKU 的跨枚举无矛盾(S1)与非自引用 retrieval_text 事实语料隔离(R1/S2) 100% 通过")
+        passed_checks.append(f"全部 {EXPECTED_SKU_COUNT} 条 SKU 的跨枚举无矛盾(S1)与非自引用 retrieval_text 事实语料隔离(R1/S2) 100% 通过")
     if provenance_ok:
-        passed_checks.append("全部 60 条 SKU 的溯源标记(is_synthetic_benchmark/visual_description_source/cos_image_url) 校验(R8/S9/F4) 100% 通过")
+        passed_checks.append(f"全部 {EXPECTED_SKU_COUNT} 条 SKU 的溯源标记(is_synthetic_benchmark/visual_description_source/cos_image_url) 校验(R8/S9/F4) 100% 通过")
 
     # 若基础 SKU 结构有严重错误，后续冲突与订单引用检查前先保护
     sku_by_id: Dict[str, Dict[str, Any]] = {
         s["sku_id"]: s for s in catalog if isinstance(s, dict) and is_non_empty_str(s.get("sku_id"))
     }
 
-    # ==================== 4. C1~C5 硬约束冲突对与松弛算法自洽性校验 ====================
+    # ==================== 4. C1~C8 硬约束冲突对与松弛算法自洽性校验 ====================
     pairs = conflict_data.get("pairs")
-    expected_pair_ids = ["C1", "C2", "C3", "C4", "C5"]
-    if not isinstance(pairs, list) or len(pairs) != 5:
+    expected_pair_ids = ["C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8"]
+    actual_pair_ids = [p.get("id") if isinstance(p, dict) else None for p in pairs] if isinstance(pairs, list) else []
+    if isinstance(pairs, list) and len(set(actual_pair_ids)) != len(actual_pair_ids):
         errors.append(
-            f"conflict_pairs.json 冲突对数量应为 5 (C1~C5)，实际为 {len(pairs) if isinstance(pairs, list) else type(pairs)}"
+            f"conflict_pairs.json 冲突对 ID 列表必须严格为 {expected_pair_ids}（禁止重复 ID），实际为 {actual_pair_ids}"
+        )
+        return False, passed_checks, errors
+    if not isinstance(pairs, list) or len(pairs) != len(expected_pair_ids):
+        errors.append(
+            f"conflict_pairs.json 冲突对数量应为 {len(expected_pair_ids)} (C1~C8)，实际为 {len(pairs) if isinstance(pairs, list) else type(pairs)}"
         )
         return False, passed_checks, errors
 
-    actual_pair_ids = [p.get("id") if isinstance(p, dict) else None for p in pairs]
     if actual_pair_ids != expected_pair_ids:
         errors.append(
             f"conflict_pairs.json 冲突对 ID 列表必须严格为 {expected_pair_ids}（禁止重复 ID），实际为 {actual_pair_ids}"

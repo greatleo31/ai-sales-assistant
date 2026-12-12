@@ -352,8 +352,8 @@ class ShoppingAgentAssertionEngine:
                 except ValueError:
                     pass
 
-        # 匹配带有规格单位的数字：如 65W, 20000mAh, 200g, 10000mm, 60ml, 168小时, 360小时
-        spec_pattern = r"(\d+(?:\.\d+)?)\s*(?:W|w|瓦|mAh|mah|毫安|g|G|克|mm|毫米|ml|ML|毫升|小时|h|H)"
+        # 匹配带有规格单位的数字：如 65W, 20000mAh, 200g, 10000mm, 60ml, 168小时, 360小时（排除 GHz/GB 等非重量/尺寸单位）
+        spec_pattern = r"(\d+(?:\.\d+)?)\s*(?:W|w|瓦|mAh|mah|毫安|g|G|克|mm|毫米|ml|ML|毫升|小时|h|H)(?![a-zA-Z])"
         for m in re.finditer(spec_pattern, text):
             try:
                 found_nums.append(round(float(m.group(1)), 2))
@@ -398,6 +398,8 @@ class ShoppingAgentAssertionEngine:
         if rag_result:
             valid_numbers.update(cls.extract_numbers_recursively(rag_result.get("relaxation")))
             valid_numbers.update(cls.extract_numbers_recursively(rag_result.get("relaxation_reason")))
+            valid_numbers.update(cls.extract_numbers_recursively(rag_result.get("kg_reasoning_card")))
+            valid_numbers.update(cls.extract_numbers_recursively(rag_result.get("tradeoff_card")))
 
         return valid_numbers
 

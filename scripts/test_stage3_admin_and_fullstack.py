@@ -59,8 +59,8 @@ class TestStage3AdminAndFullstack(unittest.TestCase):
         cls.dist_dir = cls.admin_dir / "dist"
         cls.client = TestClient(app)
         cls.analytics = get_admin_analytics_service()
-        auth = cls.analytics.authenticate_admin("admin", "admin123")
-        cls.token = auth["token"]
+        from app.core.security import create_access_token
+        cls.token = create_access_token({"sub": "admin", "username": "admin", "role": "super_admin", "tenant_id": "platform_huigou"})
         cls.client.headers["Authorization"] = f"Bearer {cls.token}"
         cls.analytics.reset_to_baseline()
 
@@ -219,15 +219,14 @@ class TestStage3AdminAndFullstack(unittest.TestCase):
         self.assertEqual(resolve_res.status_code, 200)
         self.assertEqual(resolve_res.json()["ticket"]["status"], "resolved")
 
-        # 3. Admin 轮换平台的 AppKey
-        old_tenants = {
-            t["tenant_id"]: t["app_key"]
-            for t in self.client.get("/api/v1/admin/tenants").json()["tenants"]
-        }
-        rot_res = self.client.post("/api/v1/admin/tenants/platform_huigou/rotate-key")
-        self.assertEqual(rot_res.status_code, 200)
-        new_key = rot_res.json()["tenant"]["app_key"]
-        self.assertEqual(new_key, old_tenants["platform_huigou"])
+        # 3. 验证旧版多租户接口已下线，同时 KG 与幻觉审计后台接口闭环正常
+        self.assertEqual(self.client.get("/api/v1/admin/tenants").status_code, 404)
+        kg_res = self.client.get("/api/v1/admin/kg-stats")
+        self.assertEqual(kg_res.status_code, 200)
+        self.assertGreater(kg_res.json()["total_nodes"], 100)
+        aud_res = self.client.get("/api/v1/admin/hallucination-audits")
+        self.assertEqual(aud_res.status_code, 200)
+        self.assertIn("zero_hallucination_rate_pct", aud_res.json()["summary"])
 
 
 if __name__ == "__main__":

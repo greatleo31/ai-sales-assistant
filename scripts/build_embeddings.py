@@ -89,19 +89,37 @@ def fetch_single_embedding(
     api_key: str,
     dim: int = 1024,
     max_retries: int = 3,
+    model_name: str = "gemini-embedding-2",
 ) -> Tuple[List[float], float]:
     """
-    调用 POST /api/v1beta/models/gemini-embedding-2:batchEmbedContents 获取单条 1024 维向量。
-    严格遵循 HANDOFF.md §2：requests 内单条元素不传 model 字段。
+    通过 MMSP SDK (gemini-embedding-2) 获取单条 1024 维向量；
+    若 MMSP 不可用且配置了直连 HTTP endpoint 时回退直连 POST。
     """
+    root_str = str(ROOT_DIR)
+    if root_str not in sys.path:
+        sys.path.insert(0, root_str)
+    from app.core.llm_gateway import MMSPLLMGateway
+
+    last_err: Optional[Exception] = None
+    for attempt in range(1, max(max_retries, 5) + 1):
+        t0 = time.perf_counter()
+        try:
+            vec = MMSPLLMGateway.embed_text_sync(text, model=model_name, dimensions=dim, timeout_sec=10.0)
+            rtt_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            if vec is not None:
+                ok, msg = validate_embedding_vector(vec, expected_dim=dim)
+                if ok:
+                    return [float(x) for x in vec], rtt_ms
+                raise RuntimeError(msg)
+            raise RuntimeError("MMSP embed_text_sync returned None")
+        except Exception as exc:
+            last_err = exc
+            time.sleep(1.0 * attempt)
+
     payload = {
         "requests": [
             {
-                "content": {
-                    "parts": [
-                        {"text": text},
-                    ]
-                },
+                "content": {"parts": [{"text": text}]},
                 "outputDimensionality": dim,
             }
         ]
@@ -110,12 +128,10 @@ def fetch_single_embedding(
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
     }
-
-    last_err: Optional[Exception] = None
-    for attempt in range(1, max_retries + 1):
+    for attempt in range(1, 2):
         t0 = time.perf_counter()
         try:
-            resp = requests.post(embedding_url, json=payload, headers=headers, timeout=20)
+            resp = requests.post(embedding_url, json=payload, headers=headers, timeout=15)
             rtt_ms = round((time.perf_counter() - t0) * 1000.0, 2)
             if resp.status_code != 200:
                 raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:300]}")
@@ -130,9 +146,7 @@ def fetch_single_embedding(
             return [float(x) for x in values], rtt_ms
         except Exception as exc:
             last_err = exc
-            if attempt < max_retries:
-                time.sleep(0.8 * attempt)
-    raise RuntimeError(f"gemini-embedding-2 请求失败 (已重试 {max_retries} 次): {last_err}")
+    raise RuntimeError(f"gemini-embedding-2 请求失败: {last_err}")
 
 
 def main() -> int:
@@ -202,7 +216,7 @@ def main() -> int:
         kind, item_id, text, tkey = item
         if tkey in existing_by_hash:
             return kind, item_id, text, tkey, existing_by_hash[tkey], 0.0, True
-        vec, rtt = fetch_single_embedding(text, embedding_url, api_key, dim=dim)
+        vec, rtt = fetch_single_embedding(text, embedding_url, api_key, dim=dim, model_name=model_name)
         return kind, item_id, text, tkey, vec, rtt, False
 
     t0 = time.perf_counter()

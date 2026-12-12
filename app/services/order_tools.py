@@ -34,6 +34,7 @@ REASON_CODE_ZH_MAP: Dict[str, str] = {
     "NO_PRICE_DROP": "订单实付价未高于当前商品到手价（无降价差额），暂不触发价保退差",
     "WINDOW_EXPIRED_15D": "距离签收时间已超过 360 小时（15×24小时）价保有效窗口期，无法申请价保补差",
     "NO_PRICE_GUARANTEE_TAG": "该订单未包含平台15天价格保护服务标识",
+    "ALREADY_REFUNDED": "该订单已办理退款(order_status='refunded')，依据平台规则不可重复申请7天无理由退货或15天价保退差",
     "MISSING_ANCHOR_TIME": "订单缺少有效签收或支付时间锚点，请转人工客服核实",
     "INVALID_FUTURE_SIGNED_AT": "订单签收时间异常（晚于当前基准时间），请转人工客服核实",
     "INVALID_FUTURE_ANCHOR_TIME": "订单时间锚点异常（晚于当前基准时间），请转人工客服核实",
@@ -43,6 +44,7 @@ ORDER_STATUS_ZH_MAP: Dict[str, str] = {
     "pending": "待揽收/备货中",
     "shipped": "运输中（已发货未签收）",
     "delivered": "已签收",
+    "refunded": "已退款",
 }
 
 

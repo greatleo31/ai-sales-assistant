@@ -437,6 +437,8 @@ html, body {
   border-radius: 4px;
   font-size: 13px;
   font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .oa-status-tag.blue {
@@ -1429,13 +1431,18 @@ html, body {
 .runtime-badge {
   display: flex;
   align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px 10px;
   padding: 6px 12px;
   background: var(--surface-alt);
   border: 1px solid var(--line);
   border-radius: 6px;
   font-size: 12px;
   color: var(--ink-secondary);
+}
+
+.runtime-badge > span {
+  white-space: nowrap;
 }
 
 .status-dot {
@@ -1703,8 +1710,7 @@ html, body {
   left: 0;
   right: 0;
   bottom: 0;
-  background: rgba(19, 29, 46, 0.45);
-  backdrop-filter: blur(2px);
+  background: rgba(19, 29, 46, 0.52);
   z-index: 999;
   display: flex;
   justify-content: flex-end;
@@ -1762,4 +1768,113 @@ html, body {
   justify-content: flex-end;
   gap: 12px;
   background: var(--surface-alt);
+}
+
+/* 管理员安全登录门禁页（扁平政企 OA 风格） */
+.oa-login-shell {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: var(--bg);
+}
+
+.oa-login-card {
+  width: 100%;
+  max-width: 420px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 32px 28px 24px;
+  box-shadow: 0 4px 20px rgba(15, 23, 42, 0.06);
+}
+
+.oa-login-header {
+  margin-bottom: 24px;
+}
+
+.oa-login-badge {
+  display: inline-block;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--brand);
+  background: var(--brand-soft);
+  margin-bottom: 10px;
+}
+
+.oa-login-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--ink);
+  letter-spacing: -0.01em;
+}
+
+.oa-login-subtitle {
+  margin: 6px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.oa-login-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.oa-login-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.oa-login-field .oa-input {
+  width: 100%;
+  height: 40px;
+  padding: 0 12px;
+  box-sizing: border-box;
+}
+
+.oa-login-error {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--red);
+  background: var(--red-soft, rgba(220, 38, 38, 0.08));
+  color: var(--red);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.oa-login-submit {
+  width: 100%;
+  height: 42px;
+  font-size: 14px;
+  font-weight: 600;
+  margin-top: 4px;
+}
+
+.oa-login-footer {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.oa-login-back-link {
+  font-size: 13px;
+  color: var(--brand);
+  text-decoration: none;
+}
+
+.oa-login-back-link:hover {
+  text-decoration: underline;
 }

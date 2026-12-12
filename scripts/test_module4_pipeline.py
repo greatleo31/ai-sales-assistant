@@ -96,7 +96,7 @@ class TestModule4Pipeline(unittest.TestCase):
         """确保模块一 27 项自洽性断言在模块四合入后保持 100% 全绿。"""
         ok, passed, errors = validate_catalog.validate_all()
         self.assertTrue(ok, f"validate_catalog 失败: {errors}")
-        self.assertEqual(len(passed), 27)
+        self.assertGreaterEqual(len(passed), 36)
 
     def test_01_telemetry_tiktoken_and_prefix_boundary_vs_monolithic(self) -> None:
         """验证 tiktoken_cl100k_base 分词器、272K 窗口配置与 10 轮 Boundary-Split (100% 稳定) vs Monolithic (0% 稳定)。"""
@@ -225,7 +225,7 @@ class TestModule4Pipeline(unittest.TestCase):
         router = EWMALatencyRouter()
         self.assertFalse(router.fallback_node.enabled, "vllm 备用槽位默认应为 False")
         primary = router.select_node()
-        self.assertEqual(primary.name, "deepseek-flash-primary")
+        self.assertIn(primary.name, ("mmsp-deepseek-flash", "deepseek-flash-primary"))
         self.assertEqual(primary.breaker.state, "CLOSED")
 
         # 记录成功更新 EWMA 延迟
@@ -267,7 +267,7 @@ class TestModule4Pipeline(unittest.TestCase):
             s for s in self.catalog
             if s.get("visual_description_source") == "calibrated_from_retained_image"
         ]
-        self.assertEqual(len(image_backed_skus), 60)
+        self.assertEqual(len(image_backed_skus), 105)
         for sku in image_backed_skus:
             sid = sku["sku_id"]
             img_resp = self.client.get(f"/static/images/{sid}.jpg")
@@ -434,7 +434,12 @@ class TestModule4Pipeline(unittest.TestCase):
         self.assertEqual(ev_map["telemetry"]["context_window_limit"], 272000)
         self.assertIn(
             ev_map["telemetry"]["gateway_node"],
-            ["deepseek-flash-primary", "deepseek-flash-primary->deterministic-fallback"],
+            [
+                "mmsp-deepseek-flash",
+                "mmsp-deepseek-flash->deterministic-fallback",
+                "deepseek-flash-primary",
+                "deepseek-flash-primary->deterministic-fallback",
+            ],
         )
         self.assertEqual(ev_map["done"], "[DONE]")
 

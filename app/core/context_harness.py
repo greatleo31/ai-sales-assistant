@@ -99,6 +99,10 @@ class DecisionLedgerState:
             "pending_followup": self.pending_followup,
         }
 
+    def to_prompt_summary(self) -> str:
+        """兼容摘要别名：返回渲染后的工作记忆账本文本。"""
+        return self.render_ledger_prompt()
+
     def render_ledger_prompt(self) -> str:
         """
         渲染供 LLM 理解的高密度极简账本，严控在 60~100 Tokens 之间。
@@ -342,17 +346,13 @@ class HierarchicalContextHarness:
                 for m in active
             ]
 
-        # 组合历史区块描述
+        # 组合历史区块描述（活跃窗口消息已由 messages 数组原样传递，此处仅注入工作账本 + 归档压缩摘要，消除双倍 Token 冗余）
         history_lines = ["## 分级对话上下文与决策记忆 (Hierarchical Memory & Dialogue History)"]
         history_lines.append(ledger_prompt)
         if archive_summary:
             history_lines.append(archive_summary)
-        
-        if active_msgs:
-            history_lines.append("### 活跃轮次高保真记录 (Active Recent Dialogue - Up to 8 Turns):")
-            for m in active_msgs:
-                r_label = "用户" if m["role"] == "user" else "导购助手"
-                history_lines.append(f"- {r_label}: {m['content']}")
+        elif active_msgs:
+            history_lines.append(f"• 当前活跃对话轮次: {len(active_msgs) // 2 + (len(active_msgs) % 2)} 轮（高保真窗口完整保留于消息流中）")
 
         full_context_block = "\n\n".join(history_lines) + "\n"
         return full_context_block, active_msgs

@@ -12,9 +12,10 @@
 from __future__ import annotations
 
 import os
+import secrets
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict
+from typing import Dict, Optional
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT_DIR / "data"
@@ -71,6 +72,13 @@ def _env_int(key: str, default: int) -> int:
         return int(val.strip())
     except ValueError:
         return default
+
+
+def _ephemeral_secret(key: str) -> str:
+    val = (os.environ.get(key) or "").strip()
+    if val:
+        return val
+    return secrets.token_urlsafe(32)
 
 
 @dataclass(frozen=True)
@@ -151,14 +159,23 @@ class AppConfig:
     # 7. RTC 语音预留开关 (默认关闭，零告警)
     enable_rtc_voice: bool = _env_bool("ENABLE_RTC_VOICE", False)
 
-    # 8. 安全网关与鉴权限流配置 (Security Gateway Guard)
-    require_admin_auth: bool = _env_bool("REQUIRE_ADMIN_AUTH", False)
-    jwt_secret: str = os.environ.get("JWT_SECRET", "huigou-ai-sales-secret-key-2026-safe")
+    # 8. 安全网关与鉴权限流配置 (Security Gateway Guard - P0/P1 Hardened)
+    require_admin_auth: bool = _env_bool("REQUIRE_ADMIN_AUTH", True)
+    jwt_secret: str = _ephemeral_secret("JWT_SECRET")
     jwt_algorithm: str = os.environ.get("JWT_ALGORITHM", "HS256")
     jwt_expire_minutes: int = _env_int("JWT_EXPIRE_MINUTES", 1440)
     rate_limit_rpm: int = _env_int("RATE_LIMIT_RPM", 20)
+    ip_rate_limit_rpm: int = _env_int("IP_RATE_LIMIT_RPM", 40)
+    admin_login_rpm: int = _env_int("ADMIN_LOGIN_RPM", 10)
+    public_write_rpm: int = _env_int("PUBLIC_WRITE_RPM", 20)
     max_query_length: int = _env_int("MAX_QUERY_LENGTH", 2000)
-    admin_api_key: str = os.environ.get("ADMIN_API_KEY", "huigou-admin-super-key-2026")
+    max_history_messages: int = _env_int("MAX_HISTORY_MESSAGES", 40)
+    max_history_item_chars: int = _env_int("MAX_HISTORY_ITEM_CHARS", 2000)
+    max_image_base64_chars: int = _env_int("MAX_IMAGE_BASE64_CHARS", 5600000)
+    admin_api_key: str = os.environ.get("ADMIN_API_KEY", "")
+    admin_username: str = os.environ.get("ADMIN_USERNAME", "")
+    admin_password_hash: str = os.environ.get("ADMIN_PASSWORD_HASH", "")
+    admin_password: str = os.environ.get("ADMIN_PASSWORD", "")
     trusted_proxies: str = os.environ.get("TRUSTED_PROXIES", "127.0.0.1,::1,localhost,testclient")
 
 

@@ -26,10 +26,11 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from app.config import settings
-from app.core.rate_limiter import SlidingWindowRateLimiter, global_rate_limiter
+from app.core.rate_limiter import SlidingWindowRateLimiter, global_rate_limiter, reset_all_rate_limiters
 from app.core.security import (
     create_access_token,
     decode_access_token,
+    hash_password_pbkdf2,
 )
 from app.main import app
 from app.services.admin_analytics_service import get_admin_analytics_service
@@ -44,7 +45,7 @@ class TestPhase1SecurityGateway(unittest.TestCase):
 
     def setUp(self) -> None:
         # 每次用例前清理频控状态，保证独立隔离
-        global_rate_limiter.reset()
+        reset_all_rate_limiters()
 
     # =========================================================================
     # 1. JWT 编解码与凭证安全
@@ -177,11 +178,18 @@ class TestPhase1SecurityGateway(unittest.TestCase):
         """测试 Admin 接口未授权 401 拦截，以及合法 Bearer Token 和 X-API-Key 的放行能力。"""
         from app.config import settings
         original_auth_setting = settings.require_admin_auth
+        orig_user = settings.admin_username
+        orig_hash = settings.admin_password_hash
+        orig_api_key = settings.admin_api_key
         object.__setattr__(settings, "require_admin_auth", True)
+        object.__setattr__(settings, "admin_username", "test_admin_p1")
+        object.__setattr__(settings, "admin_password_hash", hash_password_pbkdf2("TestPass#2026"))
+        object.__setattr__(settings, "admin_api_key", "test-api-key-p1-secure")
         try:
             protected_endpoints = [
                 "/api/v1/admin/dashboard",
-                "/api/v1/admin/tenants",
+                "/api/v1/admin/kg-stats",
+                "/api/v1/admin/hallucination-audits",
                 "/api/v1/admin/conversations",
                 "/api/v1/admin/handoffs",
                 "/api/v1/admin/token-analytics",
@@ -206,7 +214,7 @@ class TestPhase1SecurityGateway(unittest.TestCase):
             # 3. 登录获取真实有效 JWT Token
             login_res = self.client.post(
                 "/api/v1/admin/login",
-                json={"username": "admin", "password": "admin123"},
+                json={"username": "test_admin_p1", "password": "TestPass#2026"},
             )
             self.assertEqual(login_res.status_code, 200)
             valid_token = login_res.json()["token"]
@@ -221,25 +229,25 @@ class TestPhase1SecurityGateway(unittest.TestCase):
 
             # 4. 携带 X-API-Key 访问 -> 准确返回 HTTP 200
             r_apikey = self.client.get(
-                "/api/v1/admin/tenants",
-                headers={"X-API-Key": settings.admin_api_key},
+                "/api/v1/admin/kg-stats",
+                headers={"X-API-Key": "test-api-key-p1-secure"},
             )
             self.assertEqual(r_apikey.status_code, 200)
-            self.assertIn("tenants", r_apikey.json())
+            self.assertIn("total_nodes", r_apikey.json())
         finally:
             object.__setattr__(settings, "require_admin_auth", original_auth_setting)
+            object.__setattr__(settings, "admin_username", orig_user)
+            object.__setattr__(settings, "admin_password_hash", orig_hash)
+            object.__setattr__(settings, "admin_api_key", orig_api_key)
 
     # =========================================================================
     # 6. B 端管理员操作审计表落盘与 Diff 查询
     # =========================================================================
     def test_06_admin_audit_logs_persistence_and_query(self) -> None:
         """测试管理员敏感管理操作自动写入 admin_audit_logs 表，支持追溯操作人与 Diff 快照。"""
-        # 登录获取管理员凭据
-        login_res = self.client.post(
-            "/api/v1/admin/login",
-            json={"username": "admin", "password": "admin123"},
+        token = create_access_token(
+            {"sub": "admin", "username": "admin", "role": "super_admin", "tenant_id": "platform_huigou"}
         )
-        token = login_res.json()["token"]
         auth_header = {"Authorization": f"Bearer {token}"}
 
         # 先通过 C 端产生一个暴怒工单
@@ -267,22 +275,20 @@ class TestPhase1SecurityGateway(unittest.TestCase):
         )
         self.assertEqual(resolve_res.status_code, 200)
 
-        # 轮换店铺 AppKey
-        rot_res = self.client.post(
-            "/api/v1/admin/tenants/platform_huigou/rotate-key",
-            headers=auth_header,
+        # 已废弃的多租户接口严格返回 404
+        self.assertEqual(
+            self.client.post("/api/v1/admin/tenants/platform_huigou/rotate-key", headers=auth_header).status_code,
+            404,
         )
-        self.assertEqual(rot_res.status_code, 200)
 
         # 校验 admin_audit_logs 审计记录与 API
         audit_res = self.client.get("/api/v1/admin/audit-logs", headers=auth_header)
         self.assertEqual(audit_res.status_code, 200)
         audit_data = audit_res.json()
-        self.assertGreaterEqual(audit_data["total"], 2)
+        self.assertGreaterEqual(audit_data["total"], 1)
 
         actions = [log["action"] for log in audit_data["items"]]
         self.assertIn("handoff:resolve", actions)
-        self.assertIn("tenant:rotate_key", actions)
 
         # 校验 Diff 快照
         resolve_log = next(l for l in audit_data["items"] if l["action"] == "handoff:resolve")

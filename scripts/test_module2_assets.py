@@ -76,7 +76,7 @@ class TestModule2Assets(unittest.TestCase):
         visual_description_source=synthetic_draft_pending_image_calibration，故不参与图片可达性断言；
         受控基准 60 条 SKU 仍逐条强制校验。
         """
-        self.assertEqual(len(self.manifest), 60)
+        self.assertEqual(len(self.manifest), 105)
         seen_sha256 = set()
         seen_source_urls = set()
 
@@ -84,7 +84,7 @@ class TestModule2Assets(unittest.TestCase):
             s for s in self.catalog
             if s.get("visual_description_source") == "calibrated_from_retained_image"
         ]
-        self.assertEqual(len(image_backed_skus), 60, "除纯文本证据 SKU 外的全部 SKU 必须完成原图配准")
+        self.assertEqual(len(image_backed_skus), 105, "除纯文本证据 SKU 外的全部 SKU 必须完成原图配准")
         self.assertEqual(
             len(self.catalog) - len(image_backed_skus),
             sum(1 for s in self.catalog if s.get("visual_description_source") == "synthetic_draft_pending_image_calibration"),
@@ -134,7 +134,7 @@ class TestModule2Assets(unittest.TestCase):
             self.assertEqual(sku.get("cos_image_url"), entry.get("cos_image_url"))
             self.assertEqual(entry.get("calibrated_visual_description"), sku.get("visual_description"))
 
-        self.assertEqual(len(seen_sha256), 60, "60 张 SKU 商品图必须拥有 60 个完全不同的 SHA-256")
+        self.assertEqual(len(seen_sha256), 105, "105 张 SKU 商品图必须拥有 105 个完全不同的 SHA-256")
 
     def test_03_cos_remote_urls_reachable_and_match_local_sha256(self) -> None:
         """抽样验证三大类目及冲突对核心 SKU 在腾讯云 COS 上的公开 URL 可直接 GET 200 且字节流 SHA-256 与本地一致。"""
@@ -174,12 +174,12 @@ class TestModule2Assets(unittest.TestCase):
         meta = self.emb_cache.get("metadata", {})
         self.assertEqual(meta.get("dimension"), 1024)
         self.assertEqual(meta.get("quantization_target"), "halfvec(1024)")
-        self.assertEqual(meta.get("sku_count"), 60)
+        self.assertEqual(meta.get("sku_count"), 110)
         self.assertEqual(meta.get("rule_count"), 3)
 
         sku_embs = self.emb_cache.get("sku_embeddings", {})
         rule_embs = self.emb_cache.get("rule_embeddings", {})
-        self.assertEqual(len(sku_embs), 60)
+        self.assertEqual(len(sku_embs), 110)
         self.assertEqual(len(rule_embs), 3)
 
         for sku in self.catalog:
@@ -272,9 +272,9 @@ class TestModule2Assets(unittest.TestCase):
         full_sku_inserts = re.findall(r"INSERT INTO sku_catalog", full_sql)
         full_rule_inserts = re.findall(r"INSERT INTO platform_rules", full_sql)
         full_order_inserts = re.findall(r"INSERT INTO mock_orders", full_sql)
-        self.assertEqual(len(full_sku_inserts), 60)
+        self.assertEqual(len(full_sku_inserts), 110)
         self.assertEqual(len(full_rule_inserts), 3)
-        self.assertEqual(len(full_order_inserts), 10)
+        self.assertEqual(len(full_order_inserts), 20)
         self.assertLess(full_sql.rfind("INSERT INTO sku_catalog"), full_sql.find("INSERT INTO mock_orders"))
 
     def test_07_sqlite_local_vector_store_integrity_and_halfvec_similarity(self) -> None:
@@ -292,9 +292,9 @@ class TestModule2Assets(unittest.TestCase):
             sku_count = cur.execute("SELECT COUNT(*) FROM sku_catalog;").fetchone()[0]
             rule_count = cur.execute("SELECT COUNT(*) FROM platform_rules;").fetchone()[0]
             order_count = cur.execute("SELECT COUNT(*) FROM mock_orders;").fetchone()[0]
-            self.assertEqual(sku_count, 60)
+            self.assertEqual(sku_count, 110)
             self.assertEqual(rule_count, 3)
-            self.assertEqual(order_count, 10)
+            self.assertEqual(order_count, 20)
 
             # 验证外键拦截生效：插入指向不存在 SKU 的订单必须触发 IntegrityError
             with self.assertRaises(sqlite3.IntegrityError):
@@ -313,11 +313,11 @@ class TestModule2Assets(unittest.TestCase):
                     """
                 )
 
-            # 验证全量 60 条 SKU 的 halfvec blob 可以解包为 1024 维 fp16 向量并计算余弦相似度
+            # 验证全量 110 条 SKU 的 halfvec blob 可以解包为 1024 维 fp16 向量并计算余弦相似度
             rows = cur.execute(
                 "SELECT sku_id, sub_category, embedding_halfvec_blob FROM sku_catalog;"
             ).fetchall()
-            self.assertEqual(len(rows), 60)
+            self.assertEqual(len(rows), 110)
 
             vecs_by_id: Dict[str, List[float]] = {}
             sub_by_id: Dict[str, str] = {}
