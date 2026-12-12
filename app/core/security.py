@@ -15,6 +15,7 @@ import hashlib
 import hmac
 import re
 import secrets
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple, Union
@@ -183,7 +184,7 @@ def validate_uploaded_image_base64(image_base64: str) -> Tuple[str, str]:
     raw_str = (image_base64 or "").strip()
     if len(raw_str) > settings.max_image_base64_chars:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=422,
             detail="上传图片超出最大大小限制（单张图片不超过 4MB）",
         )
     mime_type = "image/jpeg"
@@ -192,19 +193,19 @@ def validate_uploaded_image_base64(image_base64: str) -> Tuple[str, str]:
         header, sep, b64_part = raw_str.partition(",")
         if not sep:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=422,
                 detail="图片 DataURL 格式非法",
             )
         m = re.match(r"^data:(image/[a-zA-Z0-9.+-]+);base64$", header.strip(), flags=re.IGNORECASE)
         if not m:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=422,
                 detail="仅支持标准 base64 图片 DataURL",
             )
         mime_type = m.group(1).lower()
         if mime_type not in ALLOWED_IMAGE_MIMES:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=422,
                 detail=f"不支持的图片格式 ({mime_type})，仅允许 JPEG / PNG / WebP",
             )
         raw_b64 = b64_part.strip()
@@ -212,12 +213,12 @@ def validate_uploaded_image_base64(image_base64: str) -> Tuple[str, str]:
         decoded = base64.b64decode(raw_b64, validate=True)
     except Exception:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=422,
             detail="图片 Base64 编码非法",
         )
     if not decoded or len(decoded) > MAX_IMAGE_DECODED_BYTES:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=422,
             detail="图片解码体积非法或超过 4MB 上限",
         )
     is_jpeg = decoded.startswith(b"\xff\xd8\xff")
@@ -225,7 +226,7 @@ def validate_uploaded_image_base64(image_base64: str) -> Tuple[str, str]:
     is_webp = len(decoded) >= 12 and decoded[:4] == b"RIFF" and decoded[8:12] == b"WEBP"
     if not (is_jpeg or is_png or is_webp):
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=422,
             detail="图片二进制文件头校验失败，仅支持真实 JPEG / PNG / WebP 图片",
         )
     return mime_type, raw_b64
@@ -408,9 +409,33 @@ class PIIVault:
         r"(?:我叫|本人姓名|收件人[：:\s]*|收货人[：:\s]*|买家[：:\s]*)([\u4e00-\u9fa5]{2,4})"
     )
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        ttl_seconds: Optional[int] = None,
+        max_sessions: Optional[int] = None,
+    ) -> None:
         self._vault: Dict[str, Dict[str, str]] = {}
         self._timestamps: Dict[str, float] = {}
+        self._lock = threading.Lock()
+        self.ttl_seconds: int = max(1, int(ttl_seconds if ttl_seconds is not None else settings.pii_vault_ttl_seconds))
+        self.max_sessions: int = max(1, int(max_sessions if max_sessions is not None else settings.pii_vault_max_sessions))
+
+    def _purge_expired_locked(self, now: Optional[float] = None) -> int:
+        """惰性清理过期会话与超容最旧会话，杜绝明文映射常驻与内存泄漏。"""
+        ts_now = now if now is not None else time.time()
+        expired = [sid for sid, ts in self._timestamps.items() if (ts_now - ts) > self.ttl_seconds]
+        for sid in expired:
+            self._vault.pop(sid, None)
+            self._timestamps.pop(sid, None)
+        evicted = len(expired)
+        if len(self._vault) > self.max_sessions:
+            overflow = len(self._vault) - self.max_sessions
+            oldest_sids = sorted(self._timestamps.items(), key=lambda item: item[1])[:overflow]
+            for sid, _ in oldest_sids:
+                self._vault.pop(sid, None)
+                self._timestamps.pop(sid, None)
+                evicted += 1
+        return evicted
 
     def mask_text(
         self,
@@ -469,13 +494,18 @@ class PIIVault:
 
         masked = self._NAME_PREFIX_RE.sub(_replace_name, masked)
 
-        # 登记会话金库
+        # 登记会话金库（加锁 + TTL 与容量淘汰）
         if session_id and mapping:
             sid = str(session_id)
-            if sid not in self._vault:
-                self._vault[sid] = {}
-            self._vault[sid].update(mapping)
-            self._timestamps[sid] = time.time()
+            now = time.time()
+            with self._lock:
+                self._purge_expired_locked(now)
+                if sid not in self._vault:
+                    self._vault[sid] = {}
+                self._vault[sid].update(mapping)
+                self._timestamps[sid] = now
+                if len(self._vault) > self.max_sessions:
+                    self._purge_expired_locked(now)
 
         return masked, mapping
 
@@ -484,32 +514,44 @@ class PIIVault:
         masked_text: str,
         session_id: Optional[str] = None,
     ) -> str:
-        """从 Session Vault 中提取原始明文还原脱敏文本（仅限受信任安全通道）。"""
+        """从 Session Vault 中提取原始明文还原脱敏文本（仅限受信任安全通道，已过期条目自动失效）。"""
         if not masked_text or not session_id:
             return masked_text
 
         sid = str(session_id)
-        if sid not in self._vault:
+        with self._lock:
+            self._purge_expired_locked()
+            vault_map = dict(self._vault.get(sid) or {})
+
+        if not vault_map:
             return masked_text
 
-        vault_map = self._vault[sid]
         result = masked_text
         for masked_val, original_val in vault_map.items():
             result = result.replace(masked_val, original_val)
         return result
 
     def get_vault_count(self, session_id: str) -> int:
-        """获取指定会话已脱敏敏感字段数。"""
-        return len(self._vault.get(str(session_id), {}))
+        """获取指定会话已脱敏敏感字段数（实时排除过期会话）。"""
+        with self._lock:
+            self._purge_expired_locked()
+            return len(self._vault.get(str(session_id), {}))
+
+    def get_active_session_count(self) -> int:
+        """获取当前金库中活跃未过期的会话数量。"""
+        with self._lock:
+            self._purge_expired_locked()
+            return len(self._vault)
 
     def clear(self, session_id: Optional[str] = None) -> None:
         """重置金库缓存。"""
-        if session_id:
-            self._vault.pop(str(session_id), None)
-            self._timestamps.pop(str(session_id), None)
-        else:
-            self._vault.clear()
-            self._timestamps.clear()
+        with self._lock:
+            if session_id:
+                self._vault.pop(str(session_id), None)
+                self._timestamps.pop(str(session_id), None)
+            else:
+                self._vault.clear()
+                self._timestamps.clear()
 
 
 # 全局 PII 脱敏金库单例

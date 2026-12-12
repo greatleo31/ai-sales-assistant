@@ -16,6 +16,7 @@ import json
 import secrets
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlparse
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -58,18 +59,74 @@ H5_DIST_DIR: Path = ROOT_DIR / "h5-frontend" / "dist"
 ADMIN_DIST_DIR: Path = ROOT_DIR / "admin-frontend" / "dist"
 
 app = FastAPI(
-    title="Huigou AI Sales Assistant (惠购原生多模态电商导购 Agent + 多租户管理后台)",
-    description="System One (Jev) 门控 + 确定性硬约束预过滤 + BM25/halfvec(1024)/RRF 混合检索 + 双路径约束松弛 + 272K 状态机 + 多租户/IP审计/反馈分析",
+    title="Huigou AI Sales Assistant (惠购原生多模态电商导购 Agent)",
+    description="System One (Jev) 门控 + 确定性硬约束预过滤 + BM25/halfvec(1024)/RRF 混合检索 + 双路径约束松弛 + 272K 状态机",
     version="2026.10.m6",
+    docs_url="/docs" if settings.enable_api_docs else None,
+    redoc_url="/redoc" if settings.enable_api_docs else None,
+    openapi_url="/openapi.json" if settings.enable_api_docs else None,
 )
+
+# SEC-06: 明确 CORS 白名单，禁止通配符 * 与 allow_credentials=True 混用
+_CORS_ORIGINS: List[str] = [
+    o.strip()
+    for o in (settings.cors_allowed_origins or "").split(",")
+    if o.strip() and o.strip() != "*"
+]
+if not _CORS_ORIGINS:
+    _CORS_ORIGINS = ["https://sales.greatleo.site", "http://127.0.0.1:8000", "http://localhost:8000"]
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_CORS_ORIGINS,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-API-Key", "X-Guest-Token"],
 )
+
+_CSP_POLICY = (
+    "default-src 'self'; "
+    "img-src 'self' data: blob: https:; "
+    "style-src 'self' 'unsafe-inline'; "
+    "script-src 'self'; "
+    "connect-src 'self'; "
+    "frame-ancestors 'none'; "
+    "base-uri 'self'; "
+    "form-action 'self'"
+)
+
+
+@app.middleware("http")
+async def security_headers_middleware(request: Request, call_next: Any) -> Response:
+    """SEC-10: 全局 HTTP 安全响应头基线中间件。"""
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(self), microphone=(), geolocation=()")
+    response.headers.setdefault("Content-Security-Policy", _CSP_POLICY)
+    is_https = (
+        request.url.scheme == "https"
+        or (request.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower() == "https"
+    )
+    if is_https:
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    return response
+
+
+def _sanitize_gateway_url(raw_url: str) -> str:
+    """SEC-09: 对上游网关地址脱敏，隐藏内部回环/私网端口与凭证信息。"""
+    if not raw_url:
+        return "internal://unconfigured"
+    try:
+        parsed = urlparse(raw_url)
+        host = (parsed.hostname or "").lower()
+        if host in ("127.0.0.1", "localhost", "::1") or host.startswith(("10.", "192.168.", "172.")):
+            return "internal://local-gateway"
+        scheme = parsed.scheme or "https"
+        return f"{scheme}://{host}" if host else "internal://gateway"
+    except Exception:
+        return "internal://gateway"
 
 # 1. 优先挂载 /static/images -> data/images (确保 /static/images/{sku_id}.jpg 精确映射)
 if IMAGES_DIR.exists():
@@ -256,21 +313,27 @@ async def root_showcase() -> Any:
 
 
 @app.get("/health")
-async def health_check() -> Dict[str, Any]:
-    """系统健康检查与核心架构配置快照。"""
-    return {
+async def health_check(request: Request) -> Dict[str, Any]:
+    """系统健康检查（公开仅返回基础就绪字段，内部模型/存储诊断仅对已认证管理员可见）。"""
+    payload: Dict[str, Any] = {
         "status": "ok",
         "version": "2026.10.m6",
         "effective_context_window": settings.effective_context_window,
         "llm_protocol": settings.llm_protocol,
-        "llm_primary_model": settings.llm_primary_model,
-        "jev_model": settings.jev_model,
-        "embedding_model": settings.embedding_model,
         "embedding_dim": settings.embedding_dim,
-        "db_backend": orchestrator.rag_engine.db_backend,
         "sku_count": len(orchestrator.rag_engine.catalog),
         "rtc_voice_enabled": settings.enable_rtc_voice,
     }
+    if await is_authenticated_admin(request):
+        payload.update(
+            {
+                "llm_primary_model": settings.llm_primary_model,
+                "jev_model": settings.jev_model,
+                "embedding_model": settings.embedding_model,
+                "db_backend": orchestrator.rag_engine.db_backend,
+            }
+        )
+    return payload
 
 
 @app.get("/api/v1/catalog/summary")
@@ -787,7 +850,7 @@ async def admin_runtime_status_endpoint() -> Dict[str, Any]:
     return {
         "status": "ok",
         "gateway_node": primary_node.name,
-        "gateway_url": primary_node.url,
+        "gateway_url": _sanitize_gateway_url(primary_node.url),
         "llm_protocol": primary_node.protocol,
         "llm_model": primary_node.model,
         "circuit_breaker_state": primary_node.breaker.state,
@@ -920,8 +983,10 @@ async def admin_adopt_feedback_endpoint(req: EvalAdoptFeedbackRequest) -> Dict[s
             standard_response=req.standard_response,
             query_text=req.query_text,
         )
-    except Exception as exc:
+    except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception:
+        raise HTTPException(status_code=400, detail="收录基准用例失败，请检查提交参数后重试")
     return {"status": "ok", "new_case_id": new_case.get("case_id"), "case": new_case}
 
 

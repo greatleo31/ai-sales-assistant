@@ -177,6 +177,13 @@ class AppConfig:
     admin_password_hash: str = os.environ.get("ADMIN_PASSWORD_HASH", "")
     admin_password: str = os.environ.get("ADMIN_PASSWORD", "")
     trusted_proxies: str = os.environ.get("TRUSTED_PROXIES", "127.0.0.1,::1,localhost,testclient")
+    cors_allowed_origins: str = os.environ.get(
+        "CORS_ALLOWED_ORIGINS",
+        "https://sales.greatleo.site,http://127.0.0.1:8000,http://localhost:8000,http://127.0.0.1:5173,http://localhost:5173,http://127.0.0.1:5174,http://localhost:5174",
+    )
+    enable_api_docs: bool = _env_bool("ENABLE_API_DOCS", False)
+    pii_vault_ttl_seconds: int = _env_int("PII_VAULT_TTL_SECONDS", 1800)
+    pii_vault_max_sessions: int = _env_int("PII_VAULT_MAX_SESSIONS", 1000)
 
 
 settings = AppConfig()

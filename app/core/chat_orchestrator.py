@@ -506,7 +506,24 @@ class ShoppingAgentOrchestrator:
         clean_query, pii_mapping = global_pii_vault.mask_text(clean_query, session_id=session_id)
         has_pii_masked = bool(pii_mapping)
 
-        conv_history = list(history or [])
+        # SEC-07: 客户端回传的多轮 history 同样逐条执行角色白名单归一化、PII 脱敏与输入注入护栏校验
+        conv_history: List[Dict[str, str]] = []
+        for raw_msg in (history or []):
+            if not isinstance(raw_msg, dict):
+                continue
+            h_role = str(raw_msg.get("role") or "user").strip().lower()
+            if h_role not in ("user", "assistant"):
+                h_role = "user"
+            h_content_raw = str(raw_msg.get("content") or "")
+            h_masked, h_pii = global_pii_vault.mask_text(h_content_raw, session_id=session_id)
+            if h_pii:
+                has_pii_masked = True
+            if h_role == "user" and h_masked.strip():
+                h_guard = ContentGuard.check_input(h_masked)
+                if h_guard.action == GuardAction.BLOCK:
+                    h_masked = "[已由安全护栏过滤的违规历史内容]"
+            conv_history.append({"role": h_role, "content": h_masked})
+
         message_id = f"msg-{uuid.uuid4().hex[:12]}"
 
         # ====================================================================

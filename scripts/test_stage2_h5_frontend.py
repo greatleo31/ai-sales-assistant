@@ -109,10 +109,15 @@ class TestStage2H5Frontend(unittest.TestCase):
         self.assertIn("text/html", h5_resp.headers.get("content-type", ""))
         self.assertIn("/h5/assets/", h5_resp.text)
 
-        # 已下线多租户接口验证 404，并验证长期/会话记忆接口可达
+        # 已下线多租户接口验证 404，并验证长期/会话记忆接口严格受访客签名 Cookie 保护
         t_resp = self.client.get("/api/v1/tenants/public")
         self.assertEqual(t_resp.status_code, 404)
-        m_resp = self.client.get("/api/v1/memory/session/stage2-check")
+        self.assertEqual(self.client.get("/api/v1/memory/session/stage2-check").status_code, 401)
+
+        guest_resp = self.client.post("/api/v1/auth/guest-session", json={"new_session": False})
+        self.assertEqual(guest_resp.status_code, 200)
+        guest_sid = guest_resp.json()["session_id"]
+        m_resp = self.client.get(f"/api/v1/memory/session/{guest_sid}")
         self.assertEqual(m_resp.status_code, 200)
         self.assertIn("turn_count", m_resp.json())
 

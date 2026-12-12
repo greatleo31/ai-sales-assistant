@@ -126,7 +126,9 @@ export default function App() {
   });
   const [messages, setMessages] = useState(() => {
     try {
-      const saved = localStorage.getItem('huigou_messages');
+      // SEC-10: 清理旧版残留于 localStorage 的对话内容，改用 sessionStorage 随标签页关闭自动清除
+      localStorage.removeItem('huigou_messages');
+      const saved = sessionStorage.getItem('huigou_messages');
       if (saved) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length > 0) return parsed;
@@ -185,16 +187,16 @@ export default function App() {
   const [inputText, setInputText] = useState('');
   const [isStreaming, setIsStreaming] = useState(false);
 
-  // 本地持久化消息历史（保留最近 40 条 / 20 轮对话），仅在非流式输出时同步
+  // 仅在当前标签页 sessionStorage 持久化消息历史（保留最近 40 条 / 20 轮对话，关闭页面自动清除）
   useEffect(() => {
     try {
       if (!isStreaming && messages.length > 0) {
-        localStorage.setItem('huigou_messages', JSON.stringify(messages.slice(-40)));
+        sessionStorage.setItem('huigou_messages', JSON.stringify(messages.slice(-40)));
       } else if (messages.length === 0) {
-        localStorage.removeItem('huigou_messages');
+        sessionStorage.removeItem('huigou_messages');
       }
     } catch (e) {
-      console.warn('Failed to save messages to localStorage', e);
+      console.warn('Failed to save messages to sessionStorage', e);
     }
   }, [messages, isStreaming]);
 
@@ -893,6 +895,7 @@ export default function App() {
     const fallbackId = `hg-${Date.now().toString(36)}`;
     try {
       localStorage.setItem('huigou_session_id', fallbackId);
+      sessionStorage.removeItem('huigou_messages');
       localStorage.removeItem('huigou_messages');
     } catch {}
     setSessionId(fallbackId);
