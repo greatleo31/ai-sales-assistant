@@ -171,6 +171,8 @@ class TestSecurityP2P3Hardening(unittest.TestCase):
             self.assertEqual(r.headers.get("referrer-policy"), "strict-origin-when-cross-origin")
             self.assertIn("camera=(self)", r.headers.get("permissions-policy", ""))
             self.assertIn("frame-ancestors 'none'", r.headers.get("content-security-policy", ""))
+            self.assertIn("https://fonts.googleapis.com", r.headers.get("content-security-policy", ""))
+            self.assertIn("https://static.cloudflareinsights.com", r.headers.get("content-security-policy", ""))
             self.assertIn("max-age=31536000", r.headers.get("strict-transport-security", ""))
 
         h5_app = (ROOT_DIR / "h5-frontend" / "src" / "App.jsx").read_text(encoding="utf-8")

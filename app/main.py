@@ -87,9 +87,10 @@ app.add_middleware(
 _CSP_POLICY = (
     "default-src 'self'; "
     "img-src 'self' data: blob: https:; "
-    "style-src 'self' 'unsafe-inline'; "
-    "script-src 'self'; "
-    "connect-src 'self'; "
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+    "font-src 'self' https://fonts.gstatic.com data:; "
+    "script-src 'self' https://static.cloudflareinsights.com; "
+    "connect-src 'self' https://cloudflareinsights.com; "
     "frame-ancestors 'none'; "
     "base-uri 'self'; "
     "form-action 'self'"
