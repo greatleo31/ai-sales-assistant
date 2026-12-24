@@ -32,15 +32,24 @@ from app.services.admin_analytics_service import get_admin_analytics_service
 class TestStage2H5Frontend(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
+        from app.core.memory_store import get_memory_store
         cls.h5_dir = ROOT_DIR / "h5-frontend"
         cls.dist_dir = cls.h5_dir / "dist"
         cls.client = TestClient(app)
         cls.analytics = get_admin_analytics_service()
+        cls.memory_store = get_memory_store()
+        cls._test_db_path = ROOT_DIR / "tmp" / "test_admin_analytics_stage2.db"
+        cls._prev_analytics_db = cls.analytics.switch_db_path(cls._test_db_path)
+        cls._prev_memory_db = cls.memory_store.switch_db_path(cls._test_db_path)
         cls.analytics.reset_to_baseline()
 
     @classmethod
     def tearDownClass(cls) -> None:
         cls.analytics.reset_to_baseline()
+        cls.analytics.switch_db_path(cls._prev_analytics_db)
+        cls.memory_store.switch_db_path(cls._prev_memory_db)
+        for p in cls._test_db_path.parent.glob(f"{cls._test_db_path.name}*"):
+            p.unlink(missing_ok=True)
 
     def test_01_h5_project_files_and_dist_build_artifacts(self) -> None:
         """验证 h5-frontend 源码结构与 Vite 生产构建产物 dist/ 完整存在。"""

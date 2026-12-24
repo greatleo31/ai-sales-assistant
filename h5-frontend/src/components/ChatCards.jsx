@@ -437,14 +437,14 @@ export function RelaxationGenUICard({ products, maxBudget, subCategory, onSendPr
           className={`hg-path-tab ${activeTab === 'path_a' ? 'active' : ''}`}
           onClick={() => setActiveTab('path_a')}
         >
-          方案A · 保规格 (¥{pathA.final_price})
+          保配置 (¥{safeFormatPrice(pathA.final_price)})
         </button>
         <button
           type="button"
           className={`hg-path-tab ${activeTab === 'path_b' ? 'active' : ''}`}
           onClick={() => setActiveTab('path_b')}
         >
-          方案B · 保预算 (¥{pathB.final_price})
+          保预算 (¥{safeFormatPrice(pathB.final_price)})
         </button>
       </div>
 
@@ -459,7 +459,7 @@ export function RelaxationGenUICard({ products, maxBudget, subCategory, onSendPr
         />
         <div className="hg-prod-info">
           <div className="hg-prod-name">{current.title}</div>
-          <div className="hg-prod-price">¥{current.final_price}</div>
+          <div className="hg-prod-price">¥{safeFormatPrice(current.final_price)}</div>
         </div>
       </div>
 
@@ -576,21 +576,24 @@ export function OrderAftersalesGenUICard({ orderCards, aftersalesCard }) {
   const proofTree = arbitration?.proof_tree;
 
   return (
-    <div className="hg-inbubble-section" style={{ border: isSpecialApproved ? '1.5px solid #27ae60' : undefined }}>
+    <div className={`hg-inbubble-section ${isSpecialApproved ? 'hg-arb-card-approved' : ''}`}>
       {/* 头部仲裁徽章 */}
       {arbitration && (
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px', paddingBottom: '6px', borderBottom: '1px dashed #e2e8f0' }}>
-          <span style={{
-            fontSize: '11px',
-            fontWeight: 700,
-            padding: '2px 8px',
-            borderRadius: '12px',
-            background: isSpecialApproved ? '#e8f8f0' : arbitration.is_eligible ? 'var(--accent-soft)' : '#fff1f0',
-            color: isSpecialApproved ? '#27ae60' : arbitration.is_eligible ? 'var(--accent)' : '#cf1322'
-          }}>
-            {isSpecialApproved ? '双轨智能仲裁：特批换新' : arbitration.decision_code === 'ELIGIBLE_7D_STANDARD' ? '7天无理由完全合规' : arbitration.is_eligible ? '审核通过' : '争议柔性协商结案'}
+        <div className="hg-arb-header">
+          <span
+            className={`hg-arb-badge ${
+              isSpecialApproved ? 'approved' : arbitration.is_eligible ? 'eligible' : 'care'
+            }`}
+          >
+            {isSpecialApproved
+              ? '双轨智能仲裁：特批换新'
+              : arbitration.decision_code === 'ELIGIBLE_7D_STANDARD'
+                ? '7天无理由完全合规'
+                : arbitration.is_eligible
+                  ? '审核通过'
+                  : '争议柔性协商结案'}
           </span>
-          <span style={{ fontSize: '11px', color: '#64748b' }}>
+          <span className="hg-arb-mode">
             {arbitration.reasoning_mode === 'HYBRID_NEURO_SYMBOLIC' ? '双轨混合推理' : '确定性规则'}
           </span>
         </div>

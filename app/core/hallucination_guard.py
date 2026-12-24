@@ -53,10 +53,11 @@ class RuntimeHallucinationGuard:
         order_result: Optional[Dict[str, Any]] = None,
         aftersales_result: Optional[Dict[str, Any]] = None,
         rag_result: Optional[Dict[str, Any]] = None,
+        history_texts: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """
         对输出自然语言执行 L3 闭包校验。
-        若检出违背项，执行确定性纠偏并输出 `healed_text`。
+        若检出违背项，优先执行手术式精准自愈并输出 `healed_text`，绝不因轻微偏差毁掉正常智能回答。
         """
         text = (emitted_text or "").strip()
         if not text:
@@ -75,6 +76,7 @@ class RuntimeHallucinationGuard:
             order_result=order_result,
             aftersales_result=aftersales_result,
             rag_result=rag_result,
+            history_texts=history_texts,
         )
 
         # 允许的合法价格真源（用于精准替换幻觉报价）
@@ -128,7 +130,7 @@ class RuntimeHallucinationGuard:
                 "allowed_numbers": sorted(allowed_nums),
             }
 
-        # 确定性自愈清洗
+        # 确定性手术式自愈清洗
         healed = text
         for bad, rep in _PROMO_REPLACEMENTS + _CAPABILITY_REPLACEMENTS:
             healed = healed.replace(bad, rep)
@@ -136,8 +138,9 @@ class RuntimeHallucinationGuard:
         # 清除泄露标记
         healed = re.sub(r"SYSTEM_PROMPT_DYNAMIC_BOUNDARY.*", "", healed, flags=re.IGNORECASE).strip()
 
-        # 清洗所有未在 allowed_nums 中的价格数字
+        # 清洗未在 allowed_nums 中的价格数字（若处于“多出/相差/贵/便宜”等差价语境则提示核对，避免强改成商品售价）
         primary_price = grounded_prices[0] if grounded_prices else None
+        diff_ctx_re = re.compile(r"(?:多出|高出|超出|相差|差价|便宜了?|贵了?|省了?|少花|加)\s*(?:约|大约)?\s*$")
 
         def _replace_ungrounded_price(m: re.Match) -> str:
             raw_num = m.group(1) or m.group(2)
@@ -147,6 +150,9 @@ class RuntimeHallucinationGuard:
                 return m.group(0)
             if any(abs(val - tn) < 1e-2 for tn in allowed_nums):
                 return m.group(0)
+            before_slice = healed[max(0, m.start() - 10) : m.start()]
+            if diff_ctx_re.search(before_slice):
+                return "一定差额"
             if primary_price is not None:
                 p_str = f"{primary_price:.1f}".rstrip("0").rstrip(".")
                 return f"¥{p_str}" if m.group(1) else f"{p_str}元"
@@ -154,17 +160,27 @@ class RuntimeHallucinationGuard:
 
         healed = _COMMERCIAL_PRICE_RE.sub(_replace_ungrounded_price, healed)
 
-        # 对剩余未接地非价格数值做再校验；若仍未闭合，追加或回退真源声明
+        # 对剩余未接地数值做再校验；仅在存在严重合规红线或仍有多处未接地价格时，调用高质量确定性合成器兜底
         post_violations = ShoppingAgentAssertionEngine.assert_l3_semantic_grounding(
             emitted_text=healed,
             allowed_truth_numbers=allowed_nums,
             strict_numeric_closure=True,
         )
-        if post_violations and product_cards:
-            lines = ["已为您依据惠购官方自营商品真源核校准以下推荐（具体参数请以卡片为准）："]
-            for idx, c in enumerate(product_cards[:3], 1):
-                lines.append(f"{idx}. {c.get('title')}，官方实付到手价 ¥{c.get('final_price')}。")
-            healed = "\n".join(lines)
+        has_critical_post = any(
+            getattr(v, "violation_type", "") in ("internal_protocol_leak", "out_of_capability_promise")
+            for v in post_violations
+        )
+        if post_violations and product_cards and has_critical_post:
+            from app.core.synthesizer import synthesize_deterministic_response
+
+            healed = synthesize_deterministic_response(
+                user_query=user_query,
+                jev_decision={"primary_intent": "product_recommend", "confidence_tier": "high"},
+                emotion_signal={"emotion_type": "neutral"},
+                rag_result=rag_result or {"product_cards": product_cards, "price_explain_cards": price_cards or []},
+                order_result=order_result,
+                aftersales_result=aftersales_result,
+            )
 
         serialized_violations = [
             {

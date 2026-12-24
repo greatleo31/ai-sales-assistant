@@ -232,6 +232,7 @@ class StreamOrderAligner:
         self.mentioned_sku_ids: List[str] = []
         self._buffer: str = ""
         self._accumulated_clean_text: str = ""
+        self._drop_leading_spaces: bool = False
 
     def _record_mention(self, sku_id: str) -> None:
         if sku_id in self.candidate_map and sku_id not in self.mentioned_sku_ids:
@@ -242,6 +243,10 @@ class StreamOrderAligner:
         if not chunk:
             return ""
         self._buffer += chunk
+        if self._drop_leading_spaces:
+            self._buffer = self._buffer.lstrip(" \t")
+            if self._buffer:
+                self._drop_leading_spaces = False
         output_clean = ""
 
         while True:
@@ -250,7 +255,14 @@ class StreamOrderAligner:
                 prefix = self._buffer[: match.start()]
                 output_clean += prefix
                 self._record_mention(match.group(1))
-                self._buffer = self._buffer[match.end() :]
+                rest = self._buffer[match.end() :]
+                prior_text = self._accumulated_clean_text + output_clean
+                if prior_text.endswith((" ", "\t")):
+                    if rest:
+                        rest = rest.lstrip(" \t")
+                    if not rest:
+                        self._drop_leading_spaces = True
+                self._buffer = rest
                 continue
 
             # 处理末尾未闭合的标签前缀 "[["
@@ -269,6 +281,9 @@ class StreamOrderAligner:
     def flush(self) -> str:
         """流结束时排空缓冲区。"""
         tail = self._buffer
+        if self._drop_leading_spaces and tail:
+            tail = tail.lstrip(" \t")
+        self._drop_leading_spaces = False
         self._buffer = ""
         self._accumulated_clean_text += tail
         return tail

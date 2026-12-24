@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import os
 import secrets
 import sqlite3
 import threading
@@ -24,7 +25,9 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from app.config import DATA_DIR
 
-ANALYTICS_DB_PATH: Path = DATA_DIR / "admin_analytics.db"
+ANALYTICS_DB_PATH: Path = Path(
+    os.environ.get("HUIGOU_ANALYTICS_DB_PATH") or (DATA_DIR / "admin_analytics.db")
+)
 
 
 def get_static_constitution_metrics() -> Tuple[str, int]:
@@ -113,10 +116,19 @@ class AdminAnalyticsService:
     """平台级 AI 导购纯净运营观测与会话审计治理服务。"""
 
     def __init__(self, db_path: Optional[Path] = None) -> None:
-        self.db_path: Path = db_path or ANALYTICS_DB_PATH
+        self.db_path: Path = Path(db_path) if db_path else ANALYTICS_DB_PATH
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_schema()
         self._ensure_eval_benchmark_seeded()
+
+    def switch_db_path(self, db_path: Path) -> Path:
+        """切换运营审计 SQLite 文件路径并初始化表结构（供测试隔离使用）。"""
+        prev_path = self.db_path
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._init_schema()
+        self._ensure_eval_benchmark_seeded()
+        return prev_path
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), timeout=10.0)
@@ -565,7 +577,8 @@ class AdminAnalyticsService:
 
         prod_cards = ui_cards.get("product_cards") or []
         top_skus = [c.get("sku_id") for c in prod_cards if c.get("sku_id")]
-        static_tok = int(telemetry.get("static_prefix_tokens") or real_static_tokens)
+        raw_static = telemetry.get("static_prefix_tokens")
+        static_tok = int(raw_static) if raw_static is not None else real_static_tokens
         dyn_tok = int(telemetry.get("dynamic_suffix_tokens") or 0)
         comp_tok = int(telemetry.get("llm_output_tokens") or 0)
         total_tok = static_tok + dyn_tok + comp_tok

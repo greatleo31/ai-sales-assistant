@@ -65,8 +65,13 @@ def _parse_sse_events(raw_text: str) -> List[Dict[str, Any]]:
 class TestStage1BackendAndSanitizer(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
+        from app.core.memory_store import get_memory_store
         cls.client = TestClient(app)
         cls.analytics = get_admin_analytics_service()
+        cls.memory_store = get_memory_store()
+        cls._test_db_path = ROOT_DIR / "tmp" / "test_admin_analytics_stage1.db"
+        cls._prev_analytics_db = cls.analytics.switch_db_path(cls._test_db_path)
+        cls._prev_memory_db = cls.memory_store.switch_db_path(cls._test_db_path)
         from app.core.security import create_access_token
         cls.token = create_access_token({"sub": "admin", "username": "admin", "role": "super_admin", "tenant_id": "platform_huigou"})
         cls.client.headers["Authorization"] = f"Bearer {cls.token}"
@@ -75,6 +80,10 @@ class TestStage1BackendAndSanitizer(unittest.TestCase):
     @classmethod
     def tearDownClass(cls) -> None:
         cls.analytics.reset_to_baseline()
+        cls.analytics.switch_db_path(cls._prev_analytics_db)
+        cls.memory_store.switch_db_path(cls._prev_memory_db)
+        for p in cls._test_db_path.parent.glob(f"{cls._test_db_path.name}*"):
+            p.unlink(missing_ok=True)
 
     def test_01_cross_chunk_html_and_br_sanitization(self) -> None:
         """测试跨任意流式 Chunk 边界的 <br>、<br/>、<div>、</p> 与 HTML 实体净化。"""

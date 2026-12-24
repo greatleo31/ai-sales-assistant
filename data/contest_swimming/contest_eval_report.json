@@ -83,8 +83,8 @@
       "constraint_status": "satisfied",
       "product_ids": [
         "SKU-3C-026",
-        "SKU-3C-030",
-        "SKU-3C-029"
+        "SKU-3C-029",
+        "SKU-3C-028"
       ],
       "emitted_text_snippet": "依据场景知识图谱推导（{'mech_id': 'mech:bt_attenuates_in_water', 'label': '2.4GHz蓝牙水下剧烈衰减机理：必须具备高等级防水与机内本地存储MP3离线播放', 'scene': '水下游泳/泳池训练场景'}），已为您筛选合规款式。\n\n为您从惠购官方自营库筛选出符合硬约束的三档推荐（严格基于实测参数，未披露...",
       "sullivan_score": 1.0,
@@ -101,7 +101,7 @@
       "product_ids": [
         "SKU-3C-026",
         "SKU-3C-029",
-        "SKU-3C-030"
+        "SKU-3C-028"
       ],
       "emitted_text_snippet": "依据场景知识图谱推导（{'mech_id': 'mech:bt_attenuates_in_water', 'label': '2.4GHz蓝牙水下剧烈衰减机理：必须具备高等级防水与机内本地存储MP3离线播放', 'scene': '水下游泳/泳池训练场景'}），已为您筛选合规款式。\n\n为您从惠购官方自营库筛选出符合硬约束的三档推荐（严格基于实测参数，未披露...",
       "sullivan_score": 1.0,

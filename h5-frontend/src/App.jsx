@@ -1,7 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
-import { CustomerRichText } from './utils/streamSanitizer';
-import KGCausalCard from './components/KGCausalCard.jsx';
-import TradeoffMatrixCard from './components/TradeoffMatrixCard.jsx';
+import MessageBubble from './components/MessageBubble.jsx';
 import MemoryDrawer from './components/MemoryDrawer.jsx';
 import {
   IconBack,
@@ -9,9 +7,6 @@ import {
   IconOrderBadge,
   IconCouponBadge,
   IconMsgBadge,
-  IconThumbUp,
-  IconThumbDown,
-  IconRetry,
   IconArrowDown,
   IconVoice,
   IconBagPlus,
@@ -20,19 +15,12 @@ import {
   IconPlusCircle,
   IconCloseCircle,
   IconMemory,
-  IconShieldCheck,
   HuigouAssistantIllustration,
-  AssistantSmallAvatar,
 } from './components/H5Icons.jsx';
 import {
   HOME_PRODUCT_HOOKS,
   CART_ITEMS,
   PURCHASED_ITEMS,
-  AssistantPresetGrayTabs,
-  ProductGenUICard,
-  RelaxationGenUICard,
-  WishlistGenUICard,
-  OrderAftersalesGenUICard,
   MoreActionsMenu,
 } from './components/ChatCards.jsx';
 
@@ -220,6 +208,8 @@ export default function App() {
   const cameraInputRef = useRef(null);
   const videoRef = useRef(null);
   const mediaStreamRef = useRef(null);
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
 
   const stopCameraStream = () => {
     if (mediaStreamRef.current) {
@@ -228,8 +218,9 @@ export default function App() {
     }
   };
 
-  const stopCurrentStream = () => {
+  const stopCurrentStream = useCallback(() => {
     if (activePacerRef.current) {
+      cancelAnimationFrame(activePacerRef.current);
       clearInterval(activePacerRef.current);
       activePacerRef.current = null;
     }
@@ -238,7 +229,7 @@ export default function App() {
       abortControllerRef.current = null;
     }
     setIsStreaming(false);
-  };
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -376,7 +367,7 @@ export default function App() {
   };
 
   /**
-   * 点 3：人眼舒适速度的动态字流节拍器（带生命周期保护与定时器防泄漏）
+   * 点 3：基于 requestAnimationFrame 的丝滑字流渲染（消除高频 setInterval 全树卡顿）
    */
   const playSmoothText = (msgId, fullText, extraPatch = {}) => {
     stopCurrentStream();
@@ -384,9 +375,9 @@ export default function App() {
     let cursor = 0;
     const totalLen = fullText.length;
 
-    const timer = setInterval(() => {
+    const tick = () => {
       const remaining = totalLen - cursor;
-      const step = remaining > 90 ? 3 : remaining > 40 ? 2 : 1;
+      const step = remaining > 120 ? 12 : remaining > 45 ? 6 : 3;
       cursor = Math.min(totalLen, cursor + step);
       const currentSlice = fullText.slice(0, cursor);
 
@@ -410,12 +401,13 @@ export default function App() {
       }
 
       if (cursor >= totalLen) {
-        clearInterval(timer);
         activePacerRef.current = null;
         setIsStreaming(false);
+      } else {
+        activePacerRef.current = requestAnimationFrame(tick);
       }
-    }, 28);
-    activePacerRef.current = timer;
+    };
+    activePacerRef.current = requestAnimationFrame(tick);
   };
 
   /**
@@ -566,9 +558,16 @@ export default function App() {
     let sseFinished = false;
     let displayedText = '';
 
-    const pacer = setInterval(() => {
+    const tickFrame = () => {
       if (charQueue.length > 0) {
-        const takeCount = charQueue.length > 80 ? 3 : charQueue.length > 35 ? 2 : 1;
+        let takeCount = 2;
+        if (sseFinished && charQueue.length <= 48) {
+          takeCount = charQueue.length;
+        } else if (charQueue.length > 120) {
+          takeCount = 12;
+        } else if (charQueue.length > 45) {
+          takeCount = 5;
+        }
         const chunk = charQueue.splice(0, takeCount).join('');
         displayedText += chunk;
         setMessages((prev) =>
@@ -580,8 +579,8 @@ export default function App() {
             el.scrollTop = el.scrollHeight;
           }
         }
+        activePacerRef.current = requestAnimationFrame(tickFrame);
       } else if (sseFinished) {
-        clearInterval(pacer);
         activePacerRef.current = null;
         setIsStreaming(false);
         setTimeout(() => {
@@ -591,10 +590,12 @@ export default function App() {
               el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
             }
           }
-        }, 80);
+        }, 60);
+      } else {
+        activePacerRef.current = requestAnimationFrame(tickFrame);
       }
-    }, 28);
-    activePacerRef.current = pacer;
+    };
+    activePacerRef.current = requestAnimationFrame(tickFrame);
 
     try {
       const reqBody = {
@@ -603,7 +604,7 @@ export default function App() {
         user_id: userId,
         history: historyPayload,
         allow_remote_llm: true,
-        retrieval_mode: 'hybrid_rrf',
+        retrieval_mode: 'hybrid_rerank',
         enable_long_term_memory: enableLongTermMemory,
         enable_kg_reasoning: enableKgReasoning,
       };
@@ -742,13 +743,14 @@ export default function App() {
     } catch (err) {
       clearTimeout(timeoutId);
       if (activePacerRef.current) {
+        cancelAnimationFrame(activePacerRef.current);
         clearInterval(activePacerRef.current);
         activePacerRef.current = null;
       }
       setIsStreaming(false);
 
       if (err.name === 'AbortError') {
-        // 请求由用户主动中断或发生新请求，静默退出
+        // 请求由用户主动点击停止或发生新请求，静默保留当前已输出内容
         return;
       }
 
@@ -762,10 +764,17 @@ export default function App() {
     }
   };
 
+  const sendMessageRef = useRef(sendMessage);
+  sendMessageRef.current = sendMessage;
+
+  const stableSendMessage = useCallback((...args) => {
+    return sendMessageRef.current(...args);
+  }, []);
+
   /**
    * 点击「↻ 重答」：原地重置历史消息，杜绝上下文污染与重复提问气泡堆叠
    */
-  const handleRetry = (msg) => {
+  const handleRetry = useCallback((msg) => {
     if (isStreaming) return;
     if (msg.assistantPreset) {
       triggerAssistantTab(msg.assistantPreset);
@@ -773,16 +782,17 @@ export default function App() {
     }
     if (!msg.userPrompt && !msg.userImage) return;
 
-    const msgIdx = messages.findIndex((m) => m.id === msg.id);
-    const truncatedHistory = (msgIdx > 0 ? messages.slice(0, msgIdx) : messages)
+    const currentList = messagesRef.current || [];
+    const msgIdx = currentList.findIndex((m) => m.id === msg.id);
+    const truncatedHistory = (msgIdx > 0 ? currentList.slice(0, msgIdx) : currentList)
       .filter((m) => m.text && m.id !== msg.id)
       .slice(-32)
       .map((m) => ({ role: m.role, content: m.text }));
 
-    sendMessage(msg.userPrompt, null, msg.id, truncatedHistory, msg.userImage || null);
-  };
+    sendMessageRef.current(msg.userPrompt, null, msg.id, truncatedHistory, msg.userImage || null);
+  }, [isStreaming]);
 
-  const handleFeedback = async (msg, rating) => {
+  const handleFeedback = useCallback(async (msg, rating) => {
     setMessages((prev) =>
       prev.map((m) => (m.id === msg.id ? { ...m, feedback: rating } : m))
     );
@@ -803,17 +813,17 @@ export default function App() {
     } catch {
       // ignore
     }
-  };
+  }, [sessionId]);
 
   /**
    * 打开「选择商品 / 订单服务」半屏弹窗（只保留「购物车」与「已购买」）
    */
-  const openProductOrderSheet = (defaultTab = 'cart') => {
+  const openProductOrderSheet = useCallback((defaultTab = 'cart') => {
     setSheetTab(defaultTab);
     setSelectedIds([]);
     setSheetOpen(true);
     setShowPlusTray(false);
-  };
+  }, []);
 
   const toggleSelectSheetItem = (id) => {
     setSelectedIds((prev) =>
@@ -973,74 +983,73 @@ export default function App() {
         ref={mainScrollRef}
         onScroll={handleMainScroll}
       >
-        {/* 首屏 Hero 欢迎区与 3 个核心助手入口卡片 */}
-        <section className="hg-hero">
-          <div>
-            <div className="hg-hero-greeting">
-              <div>Hi~</div>
-              <div>我是你的购物助手</div>
-            </div>
-            <p className="hg-hero-sub">试着和我聊聊这些话题吧~</p>
-          </div>
-          <div className="hg-hero-mascot">
-            <HuigouAssistantIllustration />
-          </div>
-        </section>
-
-        <section className="hg-entry-grid" aria-label="核心助手入口">
-          <button
-            type="button"
-            className="hg-entry-card"
-            onClick={() => triggerAssistantTab('buy')}
-          >
-            <div className="hg-entry-top">
-              <span className="hg-entry-title-wrap">
-                <span className="hg-entry-badge orange">
-                  <IconSearchBadge />
-                </span>
-                <span className="hg-entry-title">AI帮你买</span>
-              </span>
-              <span className="hg-entry-arrow">→</span>
-            </div>
-            <p className="hg-entry-desc">想买什么，告诉我帮你找</p>
-          </button>
-
-          <button
-            type="button"
-            className="hg-entry-card"
-            onClick={() => triggerAssistantTab('order')}
-          >
-            <div className="hg-entry-top">
-              <span className="hg-entry-title-wrap">
-                <span className="hg-entry-badge green">
-                  <IconOrderBadge />
-                </span>
-                <span className="hg-entry-title">AI查订单</span>
-              </span>
-              <span className="hg-entry-arrow">→</span>
-            </div>
-            <p className="hg-entry-desc">查物流、退换货，更省心</p>
-          </button>
-
-          <button
-            type="button"
-            className="hg-entry-card hg-entry-wide"
-            onClick={() => triggerAssistantTab('save')}
-          >
-            <span className="hg-entry-title-wrap">
-              <span className="hg-entry-badge red">
-                <IconCouponBadge />
-              </span>
-              <span className="hg-entry-title">AI省钱</span>
-            </span>
-            <p className="hg-entry-desc">全网好价，帮你划算下单</p>
-            <span className="hg-entry-arrow">→</span>
-          </button>
-        </section>
-
-        {/* 未发起对话时展示横向商品钩子卡片 */}
+        {/* 未发起对话时展示首屏 Hero、核心助手入口与横向商品钩子卡片；对话开始后自动收起让位消息流 */}
         {messages.length === 0 && (
           <>
+            <section className="hg-hero">
+              <div>
+                <div className="hg-hero-greeting">
+                  <div>Hi~</div>
+                  <div>我是你的购物助手</div>
+                </div>
+                <p className="hg-hero-sub">试着和我聊聊这些话题吧~</p>
+              </div>
+              <div className="hg-hero-mascot">
+                <HuigouAssistantIllustration />
+              </div>
+            </section>
+
+            <section className="hg-entry-grid" aria-label="核心助手入口">
+              <button
+                type="button"
+                className="hg-entry-card"
+                onClick={() => triggerAssistantTab('buy')}
+              >
+                <div className="hg-entry-top">
+                  <span className="hg-entry-title-wrap">
+                    <span className="hg-entry-badge orange">
+                      <IconSearchBadge />
+                    </span>
+                    <span className="hg-entry-title">AI帮你买</span>
+                  </span>
+                  <span className="hg-entry-arrow">→</span>
+                </div>
+                <p className="hg-entry-desc">想买什么，告诉我帮你找</p>
+              </button>
+
+              <button
+                type="button"
+                className="hg-entry-card"
+                onClick={() => triggerAssistantTab('order')}
+              >
+                <div className="hg-entry-top">
+                  <span className="hg-entry-title-wrap">
+                    <span className="hg-entry-badge green">
+                      <IconOrderBadge />
+                    </span>
+                    <span className="hg-entry-title">AI查订单</span>
+                  </span>
+                  <span className="hg-entry-arrow">→</span>
+                </div>
+                <p className="hg-entry-desc">查物流、退换货，更省心</p>
+              </button>
+
+              <button
+                type="button"
+                className="hg-entry-card hg-entry-wide"
+                onClick={() => triggerAssistantTab('save')}
+              >
+                <span className="hg-entry-title-wrap">
+                  <span className="hg-entry-badge red">
+                    <IconCouponBadge />
+                  </span>
+                  <span className="hg-entry-title">AI省钱</span>
+                </span>
+                <p className="hg-entry-desc">全网好价，帮你划算下单</p>
+                <span className="hg-entry-arrow">→</span>
+              </button>
+            </section>
+
             <div className="hg-section-hint">可以这样问我哦</div>
             <section className="hg-hook-gallery" aria-label="推荐话题卡片">
               {HOME_PRODUCT_HOOKS.map((hook) => (
@@ -1070,199 +1079,21 @@ export default function App() {
           </>
         )}
 
-        {/* 对话消息流 */}
+        {/* 对话消息流（采用 React.memo 的 MessageBubble，流式期零历史气泡重渲染） */}
         {messages.length > 0 && (
           <div className="hg-chat-stream">
-            {messages.map((msg, idx) => {
-              if (msg.role === 'user') {
-                return (
-                  <div key={msg.id} className="hg-msg-row user">
-                    {msg.sentImage && (
-                      <div className="hg-user-sent-image-wrap">
-                        <img
-                          className="hg-user-sent-image"
-                          src={msg.sentImage}
-                          alt="用户上传图片"
-                        />
-                        <span className="hg-user-vision-badge">视觉识图</span>
-                      </div>
-                    )}
-                    <div className="hg-bubble-user">{msg.text}</div>
-                    {msg.sentProducts && msg.sentProducts.length > 0 && (
-                      <div className="hg-user-sent-skus">
-                        <div className="hg-user-sku-thumbs">
-                          {msg.sentProducts.map((sp) => (
-                            <div key={sp.id} className="hg-user-sku-box">
-                              <img src={sp.image} alt={sp.title} />
-                              <span className="hg-user-sku-price">¥{sp.price}</span>
-                            </div>
-                          ))}
-                        </div>
-                        <span className="hg-user-sku-caption">
-                          发送{msg.sentProducts.length}款商品
-                        </span>
-                      </div>
-                    )}
-                  </div>
-                );
-              }
-
-              const cards = msg.uiCards || {};
-              const isRelaxed = msg.decisionMeta?.constraint_status === 'relaxed';
-              const maxBudget = msg.decisionMeta?.extracted_constraints?.max_price;
-              const isCurrentStreaming = isStreaming && idx === messages.length - 1;
-              const showCards = !isCurrentStreaming;
-
-              return (
-                <div key={msg.id} className="hg-msg-row assistant">
-                  {/* 点 4：回答的人物头像和昵称 */}
-                  <div className="hg-assistant-header">
-                    <AssistantSmallAvatar />
-                    <span className="hg-assistant-name">AI购物助手</span>
-                  </div>
-
-                  {/* 白色回答卡片（含正文 + 浅灰 Generative UI Tab + 底部点赞/不满意/重答） */}
-                  <div className="hg-bubble-assistant">
-                    {/* 京东小精灵风格：正在查询/分析/生成中的动态呼吸反馈气泡 */}
-                    {isStreaming && (!msg.text || msg.text.trim().length === 0) && (
-                      <div className="hg-agent-status-bubble">
-                        <span className="hg-agent-status-sparkle">◆</span>
-                        <span className="hg-agent-status-text">
-                          {msg.agentStatus?.text || '惠购小助手正在努力查询中...'}
-                        </span>
-                        <span className="hg-agent-status-pulse" />
-                      </div>
-                    )}
-
-                    {(msg.groundingPatched || msg.uiCardsSynced) && (
-                      <div className="hg-grounding-tag">
-                        <IconShieldCheck />
-                        <span>已通过真源数值校验</span>
-                        {msg.uiCardsSynced && <span className="hg-sync-tag">卡片已同步</span>}
-                      </div>
-                    )}
-
-                    <div className="hg-clean-text">
-                      <CustomerRichText
-                        text={msg.text || ''}
-                        isStreaming={isStreaming && !msg.text}
-                      />
-                    </div>
-
-                    {/* 三个助手预设的浅灰底 Generative UI Tab */}
-                    {msg.presetType && (
-                      <AssistantPresetGrayTabs
-                        presetType={msg.presetType}
-                        onSendPrompt={(p) => sendMessage(p)}
-                        onOpenSheet={(tab) => openProductOrderSheet(tab)}
-                      />
-                    )}
-
-                    {/* Generative UI 结构化卡片（流式门控与平滑淡入：文字输出完毕后统一呈现，杜绝卡片抢跑） */}
-                    {showCards && (
-                      <div className="hg-gen-ui-cards-container" data-card-types="price_explain_card,kg_reasoning_card,tradeoff_card">
-                        {cards.kg_reasoning_card && (
-                          <KGCausalCard card={cards.kg_reasoning_card} />
-                        )}
-
-                        {cards.tradeoff_card && (
-                          <TradeoffMatrixCard
-                            card={cards.tradeoff_card}
-                            onSelectPrompt={(p) => sendMessage(p)}
-                          />
-                        )}
-                        {/* 缺货心愿单浅灰钩子卡 */}
-                        {cards.wishlist_card && (
-                          <WishlistGenUICard
-                            card={cards.wishlist_card}
-                            sessionId={sessionId}
-                          />
-                        )}
-
-                        {/* 双路径松弛或商品导购浅灰卡 */}
-                        {isRelaxed && (cards.product_cards || []).length >= 2 ? (
-                          <RelaxationGenUICard
-                            products={cards.product_cards}
-                            maxBudget={maxBudget}
-                            subCategory={msg.decisionMeta?.extracted_constraints?.sub_category}
-                            onSendPrompt={(p) => sendMessage(p)}
-                          />
-                        ) : (
-                          (cards.product_cards || []).length > 0 && (
-                            <ProductGenUICard
-                              products={cards.product_cards}
-                              priceCards={cards.price_explain_cards}
-                            />
-                          )
-                        )}
-
-                        {/* 订单物流与售后核验浅灰卡 */}
-                        {((cards.order_cards && cards.order_cards.length > 0) ||
-                          cards.aftersales_card) && (
-                          <OrderAftersalesGenUICard
-                            orderCards={cards.order_cards}
-                            aftersalesCard={cards.aftersales_card}
-                          />
-                        )}
-                      </div>
-                    )}
-
-                    {/* 卡片底部操作栏：点赞 / 点踩 / 重答 */}
-                    {msg.text && (
-                      <div className="hg-card-footer-bar">
-                        <div className="hg-card-footer-left">
-                          <button
-                            type="button"
-                            className={`hg-icon-square-btn ${
-                              msg.feedback === 'like' ? 'active' : ''
-                            }`}
-                            aria-label="点赞"
-                            onClick={() => handleFeedback(msg, 'like')}
-                          >
-                            <IconThumbUp />
-                          </button>
-                          <button
-                            type="button"
-                            className={`hg-icon-square-btn ${
-                              msg.feedback === 'dislike' ? 'active' : ''
-                            }`}
-                            aria-label="不满意"
-                            onClick={() => handleFeedback(msg, 'dislike')}
-                          >
-                            <IconThumbDown />
-                          </button>
-                        </div>
-
-                        <button
-                          type="button"
-                          className="hg-retry-btn"
-                          onClick={() => handleRetry(msg)}
-                        >
-                          <IconRetry />
-                          <span>重答</span>
-                        </button>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* 追问短语气泡 */}
-                  {msg.followupPills && msg.followupPills.length > 0 && (
-                    <div className="hg-followup-row">
-                      {msg.followupPills.slice(0, 2).map((pill, i) => (
-                        <button
-                          key={i}
-                          type="button"
-                          className="hg-followup-btn"
-                          onClick={() => sendMessage(pill)}
-                        >
-                          {pill}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
+            {messages.map((msg, idx) => (
+              <MessageBubble
+                key={msg.id}
+                msg={msg}
+                isCurrentStreaming={isStreaming && idx === messages.length - 1}
+                sessionId={sessionId}
+                onSendMessage={stableSendMessage}
+                onOpenSheet={openProductOrderSheet}
+                onFeedback={handleFeedback}
+                onRetry={handleRetry}
+              />
+            ))}
           </div>
         )}
       </main>
@@ -1398,11 +1229,12 @@ export default function App() {
             placeholder={
               pendingImage
                 ? '补充图片问题（如：预算150以内有同款吗）或直接点发送...'
-                : '发消息或点右侧 + 号拍照/传图识物...'
+                : isStreaming
+                  ? '正在生成回复，您可先输入下一句...'
+                  : '发消息或点右侧 + 号拍照/传图识物...'
             }
             value={inputText}
             onChange={(e) => setInputText(e.target.value)}
-            disabled={isStreaming}
           />
 
           {/* 点 9：订单/购物袋图标直接打开「已购买 / 购物车」半屏弹窗 */}
@@ -1415,8 +1247,21 @@ export default function App() {
             <IconBagPlus />
           </button>
 
-          {inputText.trim() || pendingImage ? (
-            <button type="submit" className="hg-send-btn" disabled={isStreaming}>
+          {isStreaming ? (
+            <button
+              type="button"
+              className="hg-stop-btn"
+              aria-label="停止生成"
+              onClick={() => {
+                stopCurrentStream();
+                triggerToast('已停止生成');
+              }}
+            >
+              <span className="hg-stop-square" aria-hidden="true" />
+              <span>停止</span>
+            </button>
+          ) : inputText.trim() || pendingImage ? (
+            <button type="submit" className="hg-send-btn">
               发送
             </button>
           ) : (

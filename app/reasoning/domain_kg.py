@@ -138,7 +138,11 @@ DOMAIN_SCENE_AXIOMS: List[Dict[str, Any]] = [
     {
         "scene_id": "scene:dorm_library_quiet_typing",
         "label": "宿舍/图书馆夜间静音码字场景",
-        "keywords": ["宿舍", "室友", "深夜", "安静", "不吵", "图书馆敲代码", "夜间打字", "办公室静音"],
+        "keywords": ["图书馆敲代码", "夜间打字", "宿舍打字", "宿舍键盘", "不吵室友", "办公室静音", "宿舍敲代码", "图书馆用键盘"],
+        "keyword_groups": [
+            [["宿舍", "室友", "图书馆", "深夜", "夜间", "办公室"], ["安静", "不吵", "静音"], ["键盘", "打字", "码字", "敲代码", "轴"]],
+            [["不吵", "静音", "怕吵"], ["室友"], ["键盘", "打字", "码字", "敲代码"]],
+        ],
         "mechanisms": [
             {
                 "mech_id": "mech:quiet_non_clicky_switch",
@@ -191,7 +195,10 @@ DOMAIN_SCENE_AXIOMS: List[Dict[str, Any]] = [
     {
         "scene_id": "scene:4k_dual_monitor_workstation",
         "label": "高分多屏工作站高速外接扩展场景",
-        "keywords": ["4k", "双屏", "8k", "高速传大文件", "视频剪辑扩展坞", "多屏异显"],
+        "keywords": ["4k显示", "4k输出", "4k屏", "4k视频", "4k投屏", "4k60", "4k扩展", "4k显示器", "双屏", "8k", "高速传大文件", "视频剪辑扩展坞", "多屏异显"],
+        "keyword_groups": [
+            [["4k"], ["显示器", "双屏", "扩展坞", "拓展坞", "投屏", "外接", "输出", "视频剪辑", "刷新率"]],
+        ],
         "mechanisms": [
             {
                 "mech_id": "mech:high_bandwidth_usb_protocol",
@@ -360,6 +367,9 @@ DOMAIN_SCENE_AXIOMS: List[Dict[str, Any]] = [
         "scene_id": "scene:tropical_beach_uv_protection",
         "label": "海边/军训全天强紫外线防晒场景",
         "keywords": ["海边暴晒", "军训防晒", "全天户外暴晒", "高原防晒", "热带海岛暴晒"],
+        "keyword_groups": [
+            [["海边", "军训", "高原", "海岛", "暴晒", "户外长时间"], ["防晒", "紫外线", "晒黑", "spf"]],
+        ],
         "mechanisms": [
             {
                 "mech_id": "mech:broad_spectrum_spf50_pa4",
@@ -406,6 +416,9 @@ DOMAIN_SCENE_AXIOMS: List[Dict[str, Any]] = [
         "scene_id": "scene:lightweight_esports_mouse",
         "label": "FPS轻量化无线低延迟电竞鼠标场景",
         "keywords": ["打fps轻鼠标", "不累手无线鼠标", "低延迟电竞鼠标", "无线游戏鼠标", "轻量无线鼠标"],
+        "keyword_groups": [
+            [["fps", "打游戏", "电竞", "吃鸡"], ["轻", "不累手", "轻量化"], ["鼠标"]],
+        ],
         "mechanisms": [
             {
                 "mech_id": "mech:ultralight_high_dpi_wireless",
@@ -416,7 +429,7 @@ DOMAIN_SCENE_AXIOMS: List[Dict[str, Any]] = [
                     {"key": "dpi", "op": ">=", "value": 12000},
                 ],
                 "excluded_enums": {
-                    "connectivity": ["bluetooth"],
+                    "connectivity": ["wired", "bluetooth"],
                 },
             }
         ],
@@ -478,6 +491,46 @@ ORDERED_ENUM_RELAXATIONS: Dict[Tuple[str, str], List[str]] = {
     ],
 }
 
+# 外部未上架宿主商品 -> 在售配套子类目关联公理 (COMPLEMENT_OF)
+EXTERNAL_COMPLEMENT_AXIOMS: List[Dict[str, Any]] = [
+    {
+        "host_id": "external:laptop_pc",
+        "label": "笔记本/台式电脑",
+        "keywords": ["笔记本电脑", "游戏本", "台式机", "台式电脑", "macbook", "笔记本", "电脑"],
+        "complements": ["laptop_bag", "gan_charger", "usb_hub_cable", "mechanical_keyboard", "wireless_mouse"],
+    },
+    {
+        "host_id": "external:smartphone",
+        "label": "智能手机",
+        "keywords": ["智能手机", "iphone", "华为手机", "小米手机", "手机"],
+        "complements": ["gan_charger", "power_bank", "nc_headphones", "bone_conduction_earphone"],
+    },
+    {
+        "host_id": "external:tablet",
+        "label": "平板电脑",
+        "keywords": ["ipad", "平板电脑", "平板"],
+        "complements": ["gan_charger", "power_bank", "usb_hub_cable", "laptop_bag"],
+    },
+    {
+        "host_id": "external:camera",
+        "label": "相机/无人机",
+        "keywords": ["微单", "单反", "无人机", "相机"],
+        "complements": ["power_bank", "usb_hub_cable"],
+    },
+    {
+        "host_id": "external:makeup",
+        "label": "彩妆用品",
+        "keywords": ["粉底液", "口红", "眼影", "气垫", "遮瑕", "彩妆"],
+        "complements": ["amino_cleanser", "facial_cream", "lip_balm", "sunscreen"],
+    },
+    {
+        "host_id": "external:outdoor_gear",
+        "label": "户外运动大件",
+        "keywords": ["公路自行车", "自行车", "山地车", "跑鞋", "运动鞋", "登山鞋", "帐篷", "露营"],
+        "complements": ["windbreaker", "sun_protection_clothing", "cargo_pants", "sunscreen", "bone_conduction_earphone"],
+    },
+]
+
 
 # ==============================================================================
 # 4. 领域知识图谱与自动编译器
@@ -502,9 +555,26 @@ class HuigouDomainKG:
         self.spec_value_ladder: Dict[Tuple[str, str], List[Any]] = {}
         self.scene_axioms: Dict[str, Dict[str, Any]] = {}
         self.mechanism_axioms: Dict[str, Dict[str, Any]] = {}
+        self.external_complements: List[Dict[str, Any]] = []
         self.platform_rules: List[Dict[str, Any]] = []
         self.det_engine: Optional[DeterministicInferenceEngine] = None
         self.policy_graph_adjacency: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+
+    def get_complementary_sub_categories(self, query_or_entity: str) -> List[str]:
+        """依据 KG COMPLEMENT_OF 配套边，返回外部未上架宿主商品关联的在售配套子类目列表。"""
+        norm = normalize_kg_text(query_or_entity)
+        if not norm:
+            return []
+        valid_subs = set((self.spec_registry.get("sub_categories") or {}).keys())
+        matched: List[str] = []
+        for item in self.external_complements:
+            for kw in item.get("keywords", []):
+                if normalize_kg_text(kw) in norm:
+                    for sc in item.get("complements", []):
+                        if sc in valid_subs and sc not in matched:
+                            matched.append(sc)
+                    break
+        return matched
 
     def add_node(self, node: KGNode) -> None:
         self.nodes[node.node_id] = node
@@ -779,24 +849,82 @@ class HuigouDomainKG:
                 return [(order[idx + 1], round(1.0 / max(len(order) - 1, 1), 6))]
         return [("ANY", 0.85)]
 
-    def extract_scene_hits(self, query: str, sub_category: Optional[str] = None) -> List[str]:
+    @staticmethod
+    def _is_keyword_negated(norm_q: str, start_idx: int) -> bool:
+        if start_idx <= 0:
+            return False
+        prefix = norm_q[max(0, start_idx - 7) : start_idx]
+        # 若紧邻数值比较词如“不超过/不少于”不视作否定
+        if re.search(r"(?:不超过|不少于|不低于|不高于)\s*$", prefix):
+            return False
+        return bool(
+            re.search(
+                r"(?:平时不|从不|很少|不用|不要|并非|不是|不买|不选|无需|不需要|不打算|不|没|别)\s*[去玩用想买看选的]?\s*$",
+                prefix,
+            )
+        )
+
+    def _matches_scene_axiom(self, norm_q: str, ax: Dict[str, Any]) -> bool:
+        for kw in ax.get("keywords", []):
+            kw_norm = normalize_kg_text(kw)
+            if not kw_norm:
+                continue
+            for m in re.finditer(re.escape(kw_norm), norm_q):
+                # 对“4k预算/4k以内”等货币语境做额外保护
+                if kw_norm.startswith("4k") and re.search(r"^4k\s*(?:预算|以内|以下|左右|块|元)", norm_q[m.start() :]):
+                    continue
+                if not self._is_keyword_negated(norm_q, m.start()):
+                    return True
+        for group in ax.get("keyword_groups", []):
+            if not isinstance(group, (list, tuple)) or not group:
+                continue
+            group_ok = True
+            for slot_terms in group:
+                slot_matched = False
+                for term in slot_terms:
+                    t_norm = normalize_kg_text(term)
+                    if not t_norm:
+                        continue
+                    for m in re.finditer(re.escape(t_norm), norm_q):
+                        if t_norm == "4k" and re.search(r"^4k\s*(?:预算|以内|以下|左右|块|元)", norm_q[m.start() :]):
+                            continue
+                        if not self._is_keyword_negated(norm_q, m.start()):
+                            slot_matched = True
+                            break
+                    if slot_matched:
+                        break
+                if not slot_matched:
+                    group_ok = False
+                    break
+            if group_ok:
+                return True
+        return False
+
+    def extract_scene_hits(
+        self,
+        query: str,
+        sub_category: Optional[str] = None,
+        matched_sub_categories: Optional[List[str]] = None,
+    ) -> List[str]:
         norm_q = normalize_kg_text(query)
         hits: List[str] = []
+        active_subs: Set[str] = set()
+        if sub_category:
+            active_subs.add(sub_category)
+        for sc in matched_sub_categories or []:
+            if sc:
+                active_subs.add(sc)
+
         for scene_id, ax in self.scene_axioms.items():
-            matched = False
-            for kw in ax.get("keywords", []):
-                if normalize_kg_text(kw) in norm_q:
-                    matched = True
-                    break
-            if not matched:
+            if not self._matches_scene_axiom(norm_q, ax):
                 continue
-            if sub_category:
+            if active_subs:
                 mechs = ax.get("mechanisms") or []
                 implied_subs: set[str] = set()
                 for m in mechs:
                     implied_subs.update(m.get("implies_sub_categories") or [])
-                # 若场景明确锁定了其他子类目（且与当前已锁定的 sub_category 无交集），禁止跨类目误触发
-                if implied_subs and sub_category not in implied_subs:
+                # 若用户已显式指定了其他子类目且与场景目标类目无交集，禁止跨类目误触发
+                if implied_subs and not (active_subs & implied_subs):
                     continue
             if scene_id not in hits:
                 hits.append(scene_id)
@@ -1196,6 +1324,22 @@ class HuigouDomainKGCompiler:
                 "fact:return_eligibility=DISPUTE_MEDIATED_CARE",
             )
         )
+
+        # ------------------------------------------------------------------
+        # Step 5: 编译外部宿主商品 COMPLEMENT_OF 在售配套子类目关联边
+        # ------------------------------------------------------------------
+        valid_subs = set((spec_registry.get("sub_categories") or {}).keys())
+        kg.external_complements = []
+        for ext_ax in EXTERNAL_COMPLEMENT_AXIOMS:
+            h_id = ext_ax["host_id"]
+            avail_comps = [sc for sc in ext_ax.get("complements", []) if sc in valid_subs]
+            if not avail_comps:
+                continue
+            kg.external_complements.append({**ext_ax, "complements": avail_comps})
+            kg.add_node(KGNode(h_id, "ExternalHost", ext_ax["label"], {"keywords": ext_ax.get("keywords", [])}))
+            for sc in avail_comps:
+                kg.add_triple(KGTriple(h_id, "COMPLEMENT_OF", f"sub:{sc}"))
+
         return kg
 
 

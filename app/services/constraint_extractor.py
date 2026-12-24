@@ -283,29 +283,55 @@ class ConstraintExtractor:
         if "百元内" in norm_q or "百元以内" in norm_q or "一百元以内" in norm_q or "一百块以内" in norm_q:
             max_price = 100.0
         else:
-            # 必须携带明确货币单位（元/块/块钱/rmb/¥/￥），或以“预算”开头且右侧不紧跟物理规格单位
-            price_patterns = [
-                re.compile(
-                    r"(?:预算|不超过|不要超过|不高于|低于|以内|最多|控制在|<=|≤)?\s*(?:¥|￥)?\s*(\d+(?:\.\d+)?)\s*(?:元|块|块钱|rmb)(?:\s*(?:以内|以下|之内|内|左右|封顶))?",
-                    re.IGNORECASE,
-                ),
-                re.compile(
-                    r"(?:¥|￥)\s*(\d+(?:\.\d+)?)(?!\s*(?:g|kg|克|千克|公斤|mah|毫安|w|瓦|寸|英寸|mm|ml|毫升|db|h|小时|口|键|%))\s*(?:以内|以下|内|左右)?",
-                    re.IGNORECASE,
-                ),
-                re.compile(
-                    r"预算\s*(\d+(?:\.\d+)?)(?!\s*(?:g|kg|克|千克|公斤|mah|毫安|w|瓦|寸|英寸|mm|ml|毫升|db|h|小时|口|键|%))",
-                    re.IGNORECASE,
-                ),
+            # 先识别 “4k预算 / 预算4k / 2千以内” 等千位简写预算
+            k_budget_patterns = [
+                re.compile(r"预算\s*(?:在|大概|约|控制在|不超过)?\s*(\d+(?:\.\d+)?)\s*([k千])(?![a-z])", re.IGNORECASE),
+                re.compile(r"(?<!\d)(\d+(?:\.\d+)?)\s*([k千])\s*(?:预算|以内|以下|左右|块|元)", re.IGNORECASE),
             ]
-            for pat in price_patterns:
-                for m_price in pat.finditer(norm_q):
-                    s_p = m_price.start()
-                    if not is_span_negated(norm_q, s_p, self.neg_regex, self.neg_win):
-                        max_price = float(m_price.group(1))
+            for kpat in k_budget_patterns:
+                for m_k in kpat.finditer(norm_q):
+                    if not is_span_negated(norm_q, m_k.start(), self.neg_regex, self.neg_win):
+                        max_price = float(m_k.group(1)) * 1000.0
                         break
                 if max_price is not None:
                     break
+
+            # 必须携带明确货币单位（元/块/块钱/rmb/¥/￥），或以“预算”开头，或裸数字+以内且不紧邻物理规格词
+            if max_price is None:
+                price_patterns = [
+                    re.compile(
+                        r"(?:预算|不超过|不要超过|不高于|低于|以内|最多|控制在|<=|≤)?\s*(?:¥|￥)?\s*(\d+(?:\.\d+)?)\s*(?:元|块|块钱|rmb)(?:\s*(?:以内|以下|之内|内|左右|封顶))?",
+                        re.IGNORECASE,
+                    ),
+                    re.compile(
+                        r"(?:¥|￥)\s*(\d+(?:\.\d+)?)(?!\s*(?:g|kg|克|千克|公斤|mah|毫安|w|瓦|寸|英寸|mm|ml|毫升|db|h|小时|口|键|%))\s*(?:以内|以下|内|左右)?",
+                        re.IGNORECASE,
+                    ),
+                    re.compile(
+                        r"预算\s*(?:在|大概|约|控制在|不超过)?\s*(\d+(?:\.\d+)?)(?!\s*(?:g|kg|克|千克|公斤|mah|毫安|w|瓦|寸|英寸|mm|ml|毫升|db|h|小时|口|键|%|[k千]))",
+                        re.IGNORECASE,
+                    ),
+                    re.compile(
+                        r"(?<![a-z\d.])(\d{2,5}(?:\.\d+)?)\s*(?:以内|以下|之内|封顶)(?!\s*(?:g|kg|克|千克|公斤|mah|毫安|w|瓦|寸|英寸|mm|ml|毫升|db|h|小时|口|键|%|天|日|atm|dpi|gb))",
+                        re.IGNORECASE,
+                    ),
+                ]
+                spec_prefix_guard = re.compile(
+                    r"(?:重量|克重|重|功率|输出|容量|续航|尺寸|防水|防晒|浓度|降噪|dpi|spf|upf|接口|键|大约|约)\s*$",
+                    re.IGNORECASE,
+                )
+                for pat_idx, pat in enumerate(price_patterns):
+                    for m_price in pat.finditer(norm_q):
+                        s_p = m_price.start()
+                        if pat_idx == 3:
+                            before_ctx = norm_q[max(0, s_p - 6) : s_p]
+                            if spec_prefix_guard.search(before_ctx):
+                                continue
+                        if not is_span_negated(norm_q, s_p, self.neg_regex, self.neg_win):
+                            max_price = float(m_price.group(1))
+                            break
+                    if max_price is not None:
+                        break
 
         hard_constraints: List[Dict[str, Any]] = []
         if max_price is not None:

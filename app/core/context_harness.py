@@ -52,7 +52,7 @@ class EvaluatedSKU:
 @dataclass
 class DecisionLedgerState:
     session_id: str = "default_session"
-    turn_count: int = 1
+    turn_count: int = 0
     decision_stage: DecisionStage = DecisionStage.EXPLORATION
     locked_category: Optional[str] = None
     locked_sub_category: Optional[str] = None

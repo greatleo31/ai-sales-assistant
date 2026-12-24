@@ -143,7 +143,14 @@ def synthesize_deterministic_response(
         }
         kg_card = rag_result.get("kg_reasoning_card")
         if kg_card and kg_card.get("mechanisms"):
-            parts.append(f"依据场景知识图谱推导（{kg_card['mechanisms'][0]}），已为您筛选合规款式。")
+            first_mech = kg_card["mechanisms"][0]
+            mech_label = (
+                str(first_mech.get("label") or first_mech.get("mech_id") or "")
+                if isinstance(first_mech, dict)
+                else str(first_mech)
+            ).strip()
+            if mech_label:
+                parts.append(f"依据场景知识图谱推导（{mech_label}），已为您筛选合规款式。")
 
         if c_status == "relaxed":
             reason = rag_result.get("relaxation_reason") or "当前预算与全部规格无法同时兼得，已为您算出两条确定性折中方案："

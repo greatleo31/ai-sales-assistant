@@ -84,7 +84,7 @@ class ShoppingAgentAssertionEngine:
     # 通用电商合规与平台政策合法数字（天数、小时数、常用列表序号等）
     STANDARD_POLICY_NUMBERS: Set[float] = {
         1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0,
-        15.0, 30.0, 60.0, 168.0, 360.0, 0.0
+        12.0, 15.0, 24.0, 30.0, 48.0, 60.0, 72.0, 168.0, 360.0, 0.0
     }
 
     # =========================================================================
@@ -352,9 +352,11 @@ class ShoppingAgentAssertionEngine:
                 except ValueError:
                     pass
 
-        # 匹配带有规格单位的数字：如 65W, 20000mAh, 200g, 10000mm, 60ml, 168小时, 360小时（排除 GHz/GB 等非重量/尺寸单位）
-        spec_pattern = r"(\d+(?:\.\d+)?)\s*(?:W|w|瓦|mAh|mah|毫安|g|G|克|mm|毫米|ml|ML|毫升|小时|h|H)(?![a-zA-Z])"
-        for m in re.finditer(spec_pattern, text):
+        # 匹配带有规格单位的数字：如 65W, 20000mAh, 200g, 10000mm, 60ml, 168小时, 360小时
+        # 严禁把 2.4G / 5G / 5.8G 无线频段或 GB/GHz/Gbps 误判为克重 g/G
+        cleaned_for_specs = re.sub(r"(?i)\b(?:2\.4|5(?:\.8)?)\s*g(?:hz)?\b", " ", text)
+        spec_pattern = r"(\d+(?:\.\d+)?)\s*(?:W|w|瓦|mAh|mah|毫安|g|克|mm|毫米|ml|ML|毫升|小时|h|H)(?![a-zA-Z])"
+        for m in re.finditer(spec_pattern, cleaned_for_specs):
             try:
                 found_nums.append(round(float(m.group(1)), 2))
             except ValueError:
@@ -371,24 +373,52 @@ class ShoppingAgentAssertionEngine:
         order_result: Optional[Dict[str, Any]] = None,
         aftersales_result: Optional[Dict[str, Any]] = None,
         rag_result: Optional[Dict[str, Any]] = None,
+        history_texts: Optional[List[str]] = None,
     ) -> Set[float]:
         """
         从用户原始输入、商品卡片、价格解释、订单物流、售后价保与 RAG 诊断原因中
-        收集全部允许出现的数值白名单闭包 S_context。
+        收集全部允许出现的数值白名单闭包 S_context（含合法两两价格差与预算差额）。
         """
         valid_numbers: Set[float] = set(cls.STANDARD_POLICY_NUMBERS)
 
         if user_query:
             valid_numbers.update(cls.extract_numbers_recursively(user_query))
+        for ht in history_texts or []:
+            if isinstance(ht, str) and ht.strip():
+                valid_numbers.update(cls.extract_numbers_recursively(ht))
+        card_prices: List[float] = []
         if product_cards:
             valid_numbers.update(cls.extract_numbers_recursively(product_cards))
             for c in product_cards:
                 if isinstance(c, dict) and "original_price" in c and "final_price" in c:
                     try:
-                        disc = round(float(c["original_price"]) - float(c["final_price"]), 2)
+                        fp = float(c["final_price"])
+                        card_prices.append(fp)
+                        disc = round(float(c["original_price"]) - fp, 2)
                         valid_numbers.add(disc)
                     except (ValueError, TypeError):
                         pass
+            # 同组候选两两价格差（如 ¥249 vs ¥99 -> 差价 ¥150）
+            for i in range(len(card_prices)):
+                for j in range(i + 1, len(card_prices)):
+                    diff_ij = round(abs(card_prices[i] - card_prices[j]), 2)
+                    valid_numbers.add(diff_ij)
+                    valid_numbers.add(float(round(diff_ij)))
+            # 同组候选数值规格差值
+            if len(product_cards) >= 2:
+                for i in range(len(product_cards)):
+                    sp_i = product_cards[i].get("specs") or {}
+                    for j in range(i + 1, len(product_cards)):
+                        sp_j = product_cards[j].get("specs") or {}
+                        for sk, sv_i in sp_i.items():
+                            sv_j = sp_j.get(sk)
+                            if (
+                                isinstance(sv_i, (int, float))
+                                and isinstance(sv_j, (int, float))
+                                and not isinstance(sv_i, bool)
+                                and not isinstance(sv_j, bool)
+                            ):
+                                valid_numbers.add(round(abs(float(sv_i) - float(sv_j)), 2))
         if price_cards:
             valid_numbers.update(cls.extract_numbers_recursively(price_cards))
         if order_result:
@@ -400,6 +430,25 @@ class ShoppingAgentAssertionEngine:
             valid_numbers.update(cls.extract_numbers_recursively(rag_result.get("relaxation_reason")))
             valid_numbers.update(cls.extract_numbers_recursively(rag_result.get("kg_reasoning_card")))
             valid_numbers.update(cls.extract_numbers_recursively(rag_result.get("tradeoff_card")))
+            max_p = (rag_result.get("extracted_constraints") or {}).get("max_price")
+            if isinstance(max_p, (int, float)) and not isinstance(max_p, bool):
+                mp = float(max_p)
+                valid_numbers.add(round(mp, 2))
+                for fp in card_prices:
+                    bdiff = round(abs(fp - mp), 2)
+                    valid_numbers.add(bdiff)
+                    valid_numbers.add(float(round(bdiff)))
+        elif user_query and card_prices:
+            # 兜底：当未传 rag_result 时，也从 user_query 提取预算算差额
+            for m_b in re.finditer(r"(\d+(?:\.\d+)?)\s*(?:元|块|以内|以下)", user_query):
+                try:
+                    ub = float(m_b.group(1))
+                    for fp in card_prices:
+                        bdiff = round(abs(fp - ub), 2)
+                        valid_numbers.add(bdiff)
+                        valid_numbers.add(float(round(bdiff)))
+                except ValueError:
+                    pass
 
         return valid_numbers
 

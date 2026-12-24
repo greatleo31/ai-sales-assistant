@@ -62,6 +62,7 @@ from app.services.rule_governance import (
     SlidingWindowStreamFilter,
 )
 from app.services.strategy_injector import StrategyInjector
+from app.services.supply_gate import CatalogSupplyGate
 
 logger = logging.getLogger(__name__)
 
@@ -216,6 +217,11 @@ class ShoppingAgentOrchestrator:
         self.llm_router = llm_router or EWMALatencyRouter()
         self.mmsp_gateway = MMSPLLMGateway()
         self.memory_store = get_memory_store()
+        self.supply_gate = CatalogSupplyGate(
+            spec_registry=self.rag_engine.spec_registry,
+            kg=self.rag_engine._get_kg(),
+            catalog=self.rag_engine.catalog,
+        )
 
         # 加载 60-SKU 图像指纹库 (image_manifest.json + ecommerce_catalog_60skus.json)，用于 0ms 精确识别在售商品原图及离线视觉兜底
         self._image_sha256_map: Dict[str, Dict[str, Any]] = {}
@@ -259,7 +265,6 @@ class ShoppingAgentOrchestrator:
         user_query: str,
         node: LLMGatewayNode,
         allow_remote_llm: bool = True,
-        missing_item_keywords: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """
         V4.1 (deepseek-flash) 原生多模态视觉预解析：
@@ -382,21 +387,6 @@ class ShoppingAgentOrchestrator:
                 "vision_source": "deterministic_offline_fallback",
             }
 
-        if missing_item_keywords:
-            for kw in missing_item_keywords:
-                if kw in q_text:
-                    return {
-                        "scene_type": "out_of_catalog_product",
-                        "recognized_item": kw,
-                        "matched_sku_id": None,
-                        "sub_category": None,
-                        "visual_description": f"图中展示的「{kw}」实物外观细节清晰",
-                        "visual_keywords": kw,
-                        "related_category_tip": "如果您日常出行或居家还需要搭配 65W~100W 氮化镓快充头、磁吸充电宝、防风冲锋衣或温和护肤品，可以随时告诉我预算，我为您同场严选。",
-                        "data_url": data_url,
-                        "vision_source": "deterministic_offline_fallback",
-                    }
-
         ext_q = self.extractor.extract(q_text)
         if ext_q.get("sub_category"):
             return {
@@ -407,6 +397,21 @@ class ShoppingAgentOrchestrator:
                 "visual_description": "根据您上传的商品图片与规格偏好匹配到的同品类款式",
                 "visual_keywords": q_text,
                 "related_category_tip": "",
+                "data_url": data_url,
+                "vision_source": "deterministic_offline_fallback",
+            }
+
+        supply_fb = self.supply_gate.evaluate(query=q_text, extracted=ext_q)
+        if supply_fb.coverage == "out_of_catalog" and supply_fb.requested_entity:
+            kw = supply_fb.requested_entity
+            return {
+                "scene_type": "out_of_catalog_product",
+                "recognized_item": kw,
+                "matched_sku_id": None,
+                "sub_category": None,
+                "visual_description": f"图中展示的「{kw}」实物外观细节清晰",
+                "visual_keywords": kw,
+                "related_category_tip": "如果您日常出行或居家还需要搭配 65W~100W 氮化镓快充头、磁吸充电宝、防风冲锋衣或温和护肤品，可以随时告诉我预算，我为您同场严选。",
                 "data_url": data_url,
                 "vision_source": "deterministic_offline_fallback",
             }
@@ -612,8 +617,8 @@ class ShoppingAgentOrchestrator:
                 },
                 "prefix_cache_aligned": align["prefix_cache_aligned"],
                 "static_prefix_md5": align["static_prefix_md5"],
-                "static_prefix_tokens": align["static_prefix_tokens"],
-                "dynamic_suffix_tokens": align["dynamic_suffix_tokens"],
+                "static_prefix_tokens": 0,
+                "dynamic_suffix_tokens": 0,
                 "static_ratio_pct": align["static_ratio_pct"],
                 "tokenizer": align["tokenizer"],
                 "context_window_limit": self.context_window_limit,
@@ -622,7 +627,7 @@ class ShoppingAgentOrchestrator:
                 "jev_output_tokens": 0,
                 "jev_cache_hit": False,
                 "llm_input_tokens": 0,
-                "llm_output_tokens": count_tokens_exact(safe_msg),
+                "llm_output_tokens": 0,
                 "llm_cached_tokens": 0,
                 "gateway_node": "content_guard_shortcircuit",
                 "circuit_breaker_state": self.llm_router.primary_node.breaker.state,
@@ -659,38 +664,6 @@ class ShoppingAgentOrchestrator:
             self.memory_store.extract_and_persist_preferences(user_id, clean_query, extracted)
             extracted, applied_prefs = self.memory_store.apply_user_preferences(user_id, extracted)
 
-        # 全平台未覆盖品类词表（优先检测当前句是否切换到未上架新品类）
-        missing_item_keywords = [
-            "空气炸锅", "电饭煲", "微波炉", "咖啡机", "破壁机", "榨汁机", "吹风机", "吸尘器",
-            "扫地机器人", "洗地机", "洗衣机", "冰箱", "空调", "电视", "投影仪", "显卡",
-            "主板", "内存条", "固态硬盘", "显示器", "游戏手柄",
-            "手机", "平板", "iPad", "手环", "相机", "无人机", "筋膜枪",
-            "电动牙刷", "剃须刀", "越野跑鞋", "跑鞋", "运动鞋", "篮球鞋", "球鞋", "皮鞋",
-            "马丁靴", "连衣裙", "半身裙", "牛仔裤", "羽绒服", "行李箱", "拉杆箱", "墨镜",
-            "冻干猫粮", "猫粮", "狗粮", "猫砂", "咖啡", "零食", "奶粉", "香水", "口红",
-            "粉底液", "眼影", "洗发水", "沐浴露", "护手霜", "马克杯", "水杯", "保温杯",
-        ]
-
-        def detect_actual_missing_item(query: str, current_extracted: Dict[str, Any]) -> Optional[str]:
-            """精准判别是否真正询问未覆盖品类，防止数码配件（充电宝/快充/电脑包）中提及'手机/笔记本'时被误杀。"""
-            if current_extracted.get("sub_category") in VALID_IN_CATALOG_SUB_CATEGORIES:
-                return None
-            accessory_triggers = (
-                "充电宝", "充电", "快充", "充电器", "充头", "内胆包", "电脑包", "双肩包",
-                "背包", "收纳包", "保护套", "数据线", "转接头", "拓展坞", "贴膜", "防摔", "能充", "供电"
-            )
-            is_accessory_context = any(t in query for t in accessory_triggers)
-            for kw in missing_item_keywords:
-                if kw in ("手机", "平板", "iPad") and is_accessory_context:
-                    continue
-                if kw == "咖啡" and ("咖啡色" in query or "咖啡金" in query):
-                    continue
-                if kw in query:
-                    return kw
-            return None
-
-        has_missing_kw_in_current = bool(detect_actual_missing_item(clean_query, extracted))
-
         vision_info: Optional[Dict[str, Any]] = None
         if has_image and image_base64:
             vision_info = await self._analyze_uploaded_image(
@@ -698,7 +671,6 @@ class ShoppingAgentOrchestrator:
                 user_query=clean_query,
                 node=self.llm_router.select_node(),
                 allow_remote_llm=allow_remote_llm,
-                missing_item_keywords=missing_item_keywords,
             )
             if vision_info.get("scene_type") == "in_catalog_product":
                 v_sub = vision_info.get("sub_category")
@@ -706,8 +678,14 @@ class ShoppingAgentOrchestrator:
                     extracted["sub_category"] = v_sub
                     extracted["matched_sub_categories"] = [v_sub]
                     extracted["sub_category_ambiguity"] = "none"
-            elif vision_info.get("scene_type") == "out_of_catalog_product":
-                has_missing_kw_in_current = True
+
+        # SSOT 供给覆盖三态门禁前置判定（先于历史类目继承，防止“想买电脑”误继承前轮耳机/键盘类目）
+        early_supply = self.supply_gate.evaluate(
+            query=clean_query,
+            extracted=extracted,
+            vision_info=vision_info,
+        )
+        has_missing_kw_in_current = early_supply.coverage == "out_of_catalog"
 
         # 多轮代词指代与候选比价锁定 (Pronoun & Candidate Context Locking)
         context_locking_directive = ""
@@ -775,8 +753,14 @@ class ShoppingAgentOrchestrator:
             # 用户主动切换品类，前序推荐快照主动失效，杜绝旧品类 SKU 参与本轮代词锁定或集合锁定
             last_rec = None
 
-        # 检查是否满足代词追问或比价追问
-        if last_rec and last_rec.get("recommended_skus") and not is_sub_category_conflict and not is_category_shift:
+        # 检查是否满足代词追问或比价追问（若当前句明确指向未上架新品类，不触发旧品锁定）
+        if (
+            last_rec
+            and last_rec.get("recommended_skus")
+            and not is_sub_category_conflict
+            and not is_category_shift
+            and not has_missing_kw_in_current
+        ):
             rec_skus = last_rec["recommended_skus"]
             prev_sub = last_rec.get("sub_category")
 
@@ -856,7 +840,12 @@ class ShoppingAgentOrchestrator:
                     f"{vision_info.get('visual_keywords', '')} "
                     f"{clean_query}"
                 ).strip()
-            elif not extracted.get("sub_category") and not has_missing_kw_in_current and conv_history:
+            elif (
+                not extracted.get("sub_category")
+                and not has_missing_kw_in_current
+                and early_supply.coverage != "ambiguous_explore"
+                and conv_history
+            ):
                 user_hist = [m for m in reversed(conv_history) if m.get("role") == "user"]
                 all_hist = user_hist + [m for m in reversed(conv_history) if m.get("role") != "user"]
                 for h_msg in all_hist:
@@ -880,6 +869,15 @@ class ShoppingAgentOrchestrator:
                                     extracted.setdefault("soft_constraints", []).append(sc)
                         break
 
+        # 若历史继承注入了 sub_category 或命中单品锁定，复核一次供给门禁
+        supply_decision = self.supply_gate.evaluate(
+            query=clean_query,
+            extracted=extracted,
+            vision_info=vision_info,
+            matched_single_sku_id=matched_single_sku_id,
+            has_locked_skus=bool(extracted.get("locked_sku_ids")),
+        )
+
         yield format_sse_event("agent_status", {"status": "retrieving", "text": "惠购小助手正在检索自营库存与履约时效..."})
 
         jev_task = asyncio.create_task(
@@ -889,17 +887,21 @@ class ShoppingAgentOrchestrator:
                 refresh=refresh_jev,
             )
         )
-        # 并发启动 RAG 预检索（若最终意图不需要 RAG 则丢弃结果，零串行等待损耗）
-        rag_pre_task = asyncio.create_task(
-            self.rag_engine.search_async(
-                query=effective_rag_query,
-                extracted_constraints=extracted,
-                mode=retrieval_mode,
-                allow_remote_embedding=allow_remote_embedding,
-                enable_kg_reasoning=enable_kg_reasoning,
+        # 仅在 IN_CATALOG 时并发执行 RAG 预检索；OUT_OF_CATALOG / AMBIGUOUS_EXPLORE 直接短路跳过无锁全库检索
+        if supply_decision.coverage == "in_catalog":
+            rag_pre_task = asyncio.create_task(
+                self.rag_engine.search_async(
+                    query=effective_rag_query,
+                    extracted_constraints=extracted,
+                    mode=retrieval_mode,
+                    allow_remote_embedding=allow_remote_embedding,
+                    enable_kg_reasoning=enable_kg_reasoning,
+                )
             )
-        )
-        jev_decision, pre_rag_result = await asyncio.gather(jev_task, rag_pre_task)
+            jev_decision, pre_rag_result = await asyncio.gather(jev_task, rag_pre_task)
+        else:
+            jev_decision = await jev_task
+            pre_rag_result = None
 
         # 元对话纠错覆盖：若为质疑推荐或卡片丢失，100% 恢复上一轮快照，不重新检索
         if is_meta_correction and last_rec and last_rec.get("product_cards"):
@@ -965,6 +967,7 @@ class ShoppingAgentOrchestrator:
         )
 
         detected_missing_item: Optional[str] = None
+        complement_pills_override: List[str] = []
         if vision_info:
             v_scene = vision_info.get("scene_type")
             if v_scene == "aftersales_evidence":
@@ -983,14 +986,23 @@ class ShoppingAgentOrchestrator:
                 jev_decision["need_rag"] = False
                 has_product_constraints = False
 
-        if (
-            not detected_missing_item
-            and not extracted.get("sub_category")
-            and primary_intent not in ("order_query", "aftersales_qa", "privacy_guard")
-            and not handoff_guard
-            and not (vision_info and vision_info.get("scene_type") == "non_product_or_blurry")
-        ):
-            detected_missing_item = detect_actual_missing_item(clean_query, extracted)
+        # 若未由视觉/查单/售后/隐私/人工/回溯拦截，采纳 CatalogSupplyGate 或 RAG Abstention Gate 缺货判定
+        is_special_flow = bool(
+            primary_intent in ("order_query", "aftersales_qa", "privacy_guard", INTENT_CONTEXT_RECALL)
+            or handoff_guard
+            or (vision_info and vision_info.get("scene_type") == "non_product_or_blurry")
+        )
+        if not detected_missing_item and not is_special_flow:
+            if supply_decision.coverage == "out_of_catalog" and supply_decision.requested_entity:
+                detected_missing_item = supply_decision.requested_entity
+                complement_pills_override = list(supply_decision.complement_pills or [])
+            elif (
+                pre_rag_result
+                and pre_rag_result.get("coverage_status") == "out_of_catalog"
+                and pre_rag_result.get("requested_entity")
+            ):
+                detected_missing_item = str(pre_rag_result["requested_entity"])
+                complement_pills_override = list(pre_rag_result.get("complement_pills") or [])
 
         missing_order_reply_msg: Optional[str] = None
         if primary_intent == "order_query":
@@ -1064,16 +1076,23 @@ class ShoppingAgentOrchestrator:
                 "status": hook_rec.get("status", "pending"),
             }
             rag_result = None
-            # 纯文字缺货查询保持极速确定性提示；带图缺货查询交由 V4.1 多模态或确定性三步应对法输出看图细节+心愿单+跨品类搭配
             if not vision_info:
+                comp_hint = (
+                    "如果您已有设备需要配套配件（如下方快捷入口），我也可以立即帮您挑选。"
+                    if complement_pills_override
+                    else ""
+                )
                 missing_stock_reply_msg = (
-                    f"抱歉，惠购目前暂无「{detected_missing_item}」相关商品，我们会尽快安排补货上架。"
-                    f"您可以点击上方卡片一键登记心愿单，上架后第一时间通知您。"
+                    f"抱歉，惠购官方自营库目前暂未上架「{detected_missing_item}」品类，暂不支持该整机/品类的在线选品。"
+                    f"您可以点击下方【缺货心愿单】卡片一键登记到货提醒，补货上架后第一时间通知您。{comp_hint}"
                 )
         elif primary_intent == INTENT_CONTEXT_RECALL:
             # 彻底置空商品检索，防止在回顾历史时胡乱召回洗面奶等无关商品
             rag_result = None
             pre_rag_result = None
+        elif supply_decision.coverage == "ambiguous_explore":
+            # 泛探索/送礼需求不强行硬推随机商品，交由 LLM 基于 SSOT 在售目录清单做温和澄清
+            rag_result = None
         elif (
             primary_intent == "product_recommend"
             or (jev_decision.get("need_rag") and primary_intent not in ("privacy_guard", "chitchat", "order_query", "aftersales_qa", INTENT_CONTEXT_RECALL))
@@ -1278,6 +1297,11 @@ class ShoppingAgentOrchestrator:
             order_result=order_result,
             aftersales_result=aftersales_result,
             guard_warning=input_guard.category if input_guard.action == GuardAction.WARN else None,
+            supply_context={
+                "coverage": supply_decision.coverage,
+                "requested_entity": detected_missing_item or supply_decision.requested_entity,
+                "catalog_summary_zh": supply_decision.catalog_summary_zh,
+            },
         )
         static_prefix = prompt_pkg["static_prefix"]
         dynamic_suffix = prompt_pkg["dynamic_suffix"]
@@ -1527,11 +1551,10 @@ class ShoppingAgentOrchestrator:
                 emitted_full_text_parts.append(tail_piece)
                 yield format_sse_event("text_delta", {"delta": tail_piece})
 
-        # 阶段三分级置信度与兜底免责声明（无 Emoji 纯净文本）
+        # 阶段三分级置信度与兜底免责声明（仅当真正降级到本地合成器或极低置信度时追加，不污染真大模型输出）
         conf_val = float(jev_decision.get("intent_confidence", 1.0))
-        is_fallback = bool(jev_decision.get("fallback_triggered", False))
         is_rule_synth = not remote_succeeded
-        if (conf_val < 0.75 or is_fallback or is_rule_synth) and not missing_order_reply_msg and not handoff_guard:
+        if (conf_val < 0.60 or is_rule_synth) and not missing_order_reply_msg and not missing_stock_reply_msg and not handoff_guard:
             disclaimer = "\n\n[温馨提示] 以上信息由惠购平台规则知识库生成，具体商品配置、实时库存与优惠规则请以商品详情页最终结算为准。"
             emitted_full_text_parts.append(disclaimer)
             yield format_sse_event("text_delta", {"delta": disclaimer})
@@ -1546,6 +1569,7 @@ class ShoppingAgentOrchestrator:
             order_result=order_result,
             aftersales_result=aftersales_result,
             rag_result=rag_result,
+            history_texts=[str(m.get("content") or "") for m in active_msgs[-6:]],
         )
         if not guard_res["passed"]:
             full_emitted_text = guard_res["healed_text"]
@@ -1590,10 +1614,19 @@ class ShoppingAgentOrchestrator:
                 "查看平台7天无理由退货规则",
             ]
         elif wishlist_card and detected_missing_item:
+            if complement_pills_override:
+                pills = complement_pills_override[:3]
+            else:
+                pills = [
+                    "帮我推荐百元内 65W 氮化镓快充头",
+                    "看看 200 元以内的防风防水冲锋衣",
+                    "推荐敏感肌温和氨基酸洁面乳",
+                ]
+        elif supply_decision.coverage == "ambiguous_explore":
             pills = [
-                "帮我推荐百元内 65W 氮化镓快充头",
-                "看看 200 元以内的防风防水冲锋衣",
-                "推荐敏感肌温和氨基酸洁面乳",
+                "帮我挑 3C 数码实用好物",
+                "看看户外防风防晒服饰",
+                "推荐敏感肌温和护肤好物",
             ]
         elif vision_info and vision_info.get("scene_type") == "non_product_or_blurry":
             pills = [
@@ -1646,6 +1679,11 @@ class ShoppingAgentOrchestrator:
         if ttft_ms is None:
             ttft_ms = total_rtt_ms
 
+        is_shortcircuit_reply = gateway_node_used in ("missing-stock-wishlist", "content_guard_shortcircuit")
+        reported_static_tokens = 0 if is_shortcircuit_reply else align_metrics["static_prefix_tokens"]
+        reported_dynamic_tokens = 0 if is_shortcircuit_reply else align_metrics["dynamic_suffix_tokens"]
+        reported_llm_out_tokens = 0 if is_shortcircuit_reply else llm_output_tokens
+
         telemetry_payload = {
             "ttft_ms": ttft_ms,
             "total_rtt_ms": total_rtt_ms,
@@ -1668,8 +1706,8 @@ class ShoppingAgentOrchestrator:
             ),
             "prefix_cache_aligned": align_metrics["prefix_cache_aligned"],
             "static_prefix_md5": align_metrics["static_prefix_md5"],
-            "static_prefix_tokens": align_metrics["static_prefix_tokens"],
-            "dynamic_suffix_tokens": align_metrics["dynamic_suffix_tokens"],
+            "static_prefix_tokens": reported_static_tokens,
+            "dynamic_suffix_tokens": reported_dynamic_tokens,
             "static_ratio_pct": align_metrics["static_ratio_pct"],
             "tokenizer": align_metrics["tokenizer"],
             "context_window_limit": self.context_window_limit,
@@ -1678,7 +1716,7 @@ class ShoppingAgentOrchestrator:
             "jev_output_tokens": jev_decision.get("jev_output_tokens", 0),
             "jev_cache_hit": bool(jev_decision.get("cache_hit", False)),
             "llm_input_tokens": llm_input_tokens,
-            "llm_output_tokens": llm_output_tokens,
+            "llm_output_tokens": reported_llm_out_tokens,
             "llm_cached_tokens": llm_cached_tokens,
             "gateway_node": gateway_node_used,
             "llm_fallback_active": not remote_succeeded,

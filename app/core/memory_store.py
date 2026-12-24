@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import threading
 from datetime import datetime, timezone
@@ -21,7 +22,9 @@ from app.config import DATA_DIR
 from app.core.context_harness import DecisionLedgerState, DecisionStage, EvaluatedSKU
 from app.core.security import global_pii_vault
 
-DEFAULT_MEMORY_DB_PATH: Path = DATA_DIR / "admin_analytics.db"
+DEFAULT_MEMORY_DB_PATH: Path = Path(
+    os.environ.get("HUIGOU_ANALYTICS_DB_PATH") or (DATA_DIR / "admin_analytics.db")
+)
 
 
 def _utc_now_iso() -> str:
@@ -32,12 +35,23 @@ class SessionMemoryStore:
     """会话级工作账本 + 跨会话长期偏好记忆仓库。"""
 
     def __init__(self, db_path: Optional[Path] = None) -> None:
-        self.db_path = db_path or DEFAULT_MEMORY_DB_PATH
+        self.db_path = Path(db_path) if db_path else DEFAULT_MEMORY_DB_PATH
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._ledger_cache: Dict[str, DecisionLedgerState] = {}
         self._archive_cache: Dict[str, List[Dict[str, Any]]] = {}
         self._init_schema()
+
+    def switch_db_path(self, db_path: Path) -> Path:
+        """切换会话账本 SQLite 路径并清空内存缓存（供测试隔离使用）。"""
+        with self._lock:
+            prev_path = self.db_path
+            self.db_path = Path(db_path)
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+            self._ledger_cache.clear()
+            self._archive_cache.clear()
+            self._init_schema()
+            return prev_path
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), timeout=10.0)

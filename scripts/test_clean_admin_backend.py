@@ -62,13 +62,26 @@ def _parse_sse(raw_text: str) -> List[Dict[str, Any]]:
 class TestCleanAdminBackend(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
+        from app.core.memory_store import get_memory_store
         cls.client = TestClient(app)
         cls.analytics = get_admin_analytics_service()
+        cls.memory_store = get_memory_store()
+        cls._test_db_path = ROOT_DIR / "tmp" / "test_admin_analytics_clean.db"
+        cls._prev_analytics_db = cls.analytics.switch_db_path(cls._test_db_path)
+        cls._prev_memory_db = cls.memory_store.switch_db_path(cls._test_db_path)
         from app.core.security import create_access_token
         cls.token = create_access_token({"sub": "admin", "username": "admin", "role": "super_admin", "tenant_id": "platform_huigou"})
         cls.client.headers["Authorization"] = f"Bearer {cls.token}"
         # 确保以 100% 纯净零数据基线启动
         cls.analytics.reset_to_baseline()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.analytics.reset_to_baseline()
+        cls.analytics.switch_db_path(cls._prev_analytics_db)
+        cls.memory_store.switch_db_path(cls._prev_memory_db)
+        for p in cls._test_db_path.parent.glob(f"{cls._test_db_path.name}*"):
+            p.unlink(missing_ok=True)
 
     def test_01_verify_pure_clean_baseline_zero_data(self) -> None:
         """测试 1：验证数据库纯净初始化状态，绝无任何 mock 假数据残留。"""

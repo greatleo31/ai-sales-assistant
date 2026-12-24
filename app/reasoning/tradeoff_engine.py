@@ -16,6 +16,14 @@ def _tier_label(idx: int) -> str:
     return f"备选 {idx}"
 
 
+def _fmt_price(val: Any) -> str:
+    try:
+        num = float(val)
+        return f"{num:.1f}".rstrip("0").rstrip(".")
+    except (TypeError, ValueError):
+        return str(val)
+
+
 def build_sku_caveat(
     sku: Dict[str, Any],
     spec_registry: Dict[str, Any],
@@ -49,7 +57,7 @@ def build_sku_caveat(
         cur_p = float(sku.get("final_price", 0.0))
         min_p = min(prices)
         if cur_p > min_p + 1e-6:
-            caveats.append(f"到手价 ¥{cur_p:.1f} 高于同组最低价款 (¥{min_p:.1f})")
+            caveats.append(f"到手价 ¥{_fmt_price(cur_p)} 高于同组最低价款（¥{_fmt_price(min_p)}）")
 
         for skey, smeta in specs_meta.items():
             if smeta.get("type") != "number":
@@ -68,10 +76,10 @@ def build_sku_caveat(
             unit = smeta.get("unit", "")
             op = smeta.get("op", ">=")
             if op == ">=" and float(cur_v) < max(vals) - 1e-6:
-                caveats.append(f"{label}为 {cur_v}{unit}（低于同组最高 {max(vals):g}{unit}）")
+                caveats.append(f"{label}为 {_fmt_price(cur_v)}{unit}（低于同组最高 {max(vals):g}{unit}）")
                 break
             if op == "<=" and float(cur_v) > min(vals) + 1e-6:
-                caveats.append(f"{label}为 {cur_v}{unit}（重于同组最轻 {min(vals):g}{unit}）")
+                caveats.append(f"{label}为 {_fmt_price(cur_v)}{unit}（重于同组最轻 {min(vals):g}{unit}）")
                 break
 
     if not caveats:
@@ -94,6 +102,12 @@ def build_tradeoff_card(
     sub_meta = (spec_registry.get("sub_categories") or {}).get(eff_sub, {})
     specs_meta = sub_meta.get("specs") or {}
 
+    path_label_map = {
+        "relax_budget": "保配置方案",
+        "relax_spec": "保预算方案",
+        "astar_relax": "图谱折中方案",
+    }
+
     cand_rows: List[Dict[str, Any]] = []
     for idx, c in enumerate(top_cands):
         raw_specs = c.get("specs") or {}
@@ -108,6 +122,7 @@ def build_tradeoff_card(
             else:
                 readable_specs[lbl] = f"{val}{sdef.get('unit', '')}"
 
+        rpath = c.get("relaxation_path")
         cand_rows.append(
             {
                 "sku_id": c.get("sku_id"),
@@ -118,7 +133,8 @@ def build_tradeoff_card(
                 "specs": dict(raw_specs),
                 "readable_specs": readable_specs,
                 "caveat": build_sku_caveat(c, spec_registry, top_cands),
-                "relaxation_path": c.get("relaxation_path"),
+                "relaxation_path": rpath,
+                "path_label": path_label_map.get(rpath) if rpath else None,
             }
         )
 
@@ -128,7 +144,9 @@ def build_tradeoff_card(
     p_diff = round(float(c0.get("final_price", 0.0)) - float(c1.get("final_price", 0.0)), 1)
     if abs(p_diff) > 1e-6:
         sign = "+" if p_diff > 0 else "-"
-        key_diffs.append(f"价格差 {sign}¥{abs(p_diff):g}（¥{c0.get('final_price')} vs ¥{c1.get('final_price')}）")
+        key_diffs.append(
+            f"价格差 {sign}¥{abs(p_diff):g}（¥{_fmt_price(c0.get('final_price'))} vs ¥{_fmt_price(c1.get('final_price'))}）"
+        )
 
     for skey, sdef in specs_meta.items():
         v0 = (c0.get("specs") or {}).get(skey)
@@ -144,9 +162,16 @@ def build_tradeoff_card(
             dl = sdef.get("display_labels") or {}
             key_diffs.append(f"{lbl}差异：{dl.get(str(v0), v0)} vs {dl.get(str(v1), v1)}")
 
+    def _short_title(t: Any) -> str:
+        parts = [p for p in str(t or "").strip().split() if p]
+        if len(parts) >= 2 and len(" ".join(parts[:2])) <= 22:
+            return " ".join(parts[:2])
+        raw = str(t or "").strip()
+        return raw if len(raw) <= 22 else raw[:22]
+
     advice = (
-        f"看重首选综合匹配度且预算允许可选【{c0.get('title', '')[:16]}】（¥{c0.get('final_price')}）；"
-        f"若更关注价格梯度或参数折中，可对比【{c1.get('title', '')[:16]}】（¥{c1.get('final_price')}）。"
+        f"看重首选综合匹配度且预算允许可选「{_short_title(c0.get('title'))}」（¥{_fmt_price(c0.get('final_price'))}）；"
+        f"若更看重价格梯度或参数取舍，可对比「{_short_title(c1.get('title'))}」（¥{_fmt_price(c1.get('final_price'))}）。"
     )
 
     return {

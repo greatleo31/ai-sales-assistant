@@ -27,6 +27,7 @@ import json
 import logging
 import math
 import re
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -226,8 +227,13 @@ class JevDecisionRouter:
     TypeSafe Jev System One 决策路由器：
       - 内置 `data/jev_cache.json` 读写与 `--refresh` 强制更新；
       - 内置三路置信度门控与 Fail-Closed 本地规则降级；
+      - 内置默认通道熔断器（连续 401/403 或异常时 0ms 直通本地规则层，避免每轮空耗）；
       - 支持自定义 transport_fn 以便在离线/超时/异常单元测试中注入确定性探针。
     """
+
+    _SHARED_BREAKER_LOCK = threading.Lock()
+    _SHARED_FAILURE_COUNT = 0
+    _SHARED_OPEN_UNTIL = 0.0
 
     def __init__(
         self,
@@ -539,6 +545,21 @@ class JevDecisionRouter:
         effective_timeout = timeout_sec if timeout_sec is not None else self.timeout_sec
         transport = self._transport_fn or self._default_http_transport
 
+        # 仅对默认线上通道启用熔断短路（自定义 _transport_fn 单测/混沌探针保持每次执行）
+        if self._transport_fn is None:
+            now_mono = time.monotonic()
+            with self._SHARED_BREAKER_LOCK:
+                if now_mono < JevDecisionRouter._SHARED_OPEN_UNTIL:
+                    res = LocalRuleDecisionEngine.evaluate(
+                        state=clean_state,
+                        messages=messages,
+                        fallback_reason="circuit_open",
+                        jev_rtt_ms=0.0,
+                    )
+                    res["decision_source"] = "local_rule_circuit_open"
+                    res["cache_key"] = cache_key
+                    return res
+
         t0 = time.perf_counter()
         try:
             raw_resp = transport(payload, effective_timeout)
@@ -555,6 +576,11 @@ class JevDecisionRouter:
                 cache_hit=False,
                 cache_key=cache_key,
             )
+
+            if self._transport_fn is None:
+                with self._SHARED_BREAKER_LOCK:
+                    JevDecisionRouter._SHARED_FAILURE_COUNT = 0
+                    JevDecisionRouter._SHARED_OPEN_UNTIL = 0.0
 
             # 仅当自定义 mock transport 未注入且真实响应有效时写入持久化缓存
             if self._transport_fn is None and not parsed.get("fallback_triggered"):
@@ -577,6 +603,11 @@ class JevDecisionRouter:
 
         except TimeoutError as exc:
             rtt_ms = (time.perf_counter() - t0) * 1000.0
+            if self._transport_fn is None:
+                with self._SHARED_BREAKER_LOCK:
+                    JevDecisionRouter._SHARED_FAILURE_COUNT += 1
+                    if JevDecisionRouter._SHARED_FAILURE_COUNT >= 2:
+                        JevDecisionRouter._SHARED_OPEN_UNTIL = time.monotonic() + 180.0
             logger.warning(f"[JevDecisionRouter] Jev 超时回退本地规则层 ({rtt_ms:.1f}ms): {exc}")
             res = LocalRuleDecisionEngine.evaluate(
                 state=clean_state,
@@ -589,6 +620,12 @@ class JevDecisionRouter:
         except urllib.error.URLError as exc:
             rtt_ms = (time.perf_counter() - t0) * 1000.0
             reason = "timeout" if "timed out" in str(exc).lower() else f"http_error:{exc.reason}"
+            if self._transport_fn is None:
+                with self._SHARED_BREAKER_LOCK:
+                    JevDecisionRouter._SHARED_FAILURE_COUNT += 1
+                    err_txt = str(exc).lower()
+                    if "401" in err_txt or "403" in err_txt or "forbidden" in err_txt or JevDecisionRouter._SHARED_FAILURE_COUNT >= 2:
+                        JevDecisionRouter._SHARED_OPEN_UNTIL = time.monotonic() + 180.0
             logger.warning(f"[JevDecisionRouter] Jev 网络异常回退本地规则层 ({reason}): {exc}")
             res = LocalRuleDecisionEngine.evaluate(
                 state=clean_state,
@@ -601,6 +638,11 @@ class JevDecisionRouter:
         except Exception as exc:
             rtt_ms = (time.perf_counter() - t0) * 1000.0
             reason = "timeout" if "timed out" in str(exc).lower() else f"exception:{type(exc).__name__}"
+            if self._transport_fn is None:
+                with self._SHARED_BREAKER_LOCK:
+                    JevDecisionRouter._SHARED_FAILURE_COUNT += 1
+                    if JevDecisionRouter._SHARED_FAILURE_COUNT >= 2:
+                        JevDecisionRouter._SHARED_OPEN_UNTIL = time.monotonic() + 180.0
             logger.warning(f"[JevDecisionRouter] Jev 异常回退本地规则层 ({reason}): {exc}")
             res = LocalRuleDecisionEngine.evaluate(
                 state=clean_state,

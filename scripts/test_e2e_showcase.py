@@ -98,11 +98,15 @@ class TestEndToEndShowcaseAndBenchmark(unittest.TestCase):
         """3. Verify C-end frontend contract: uses POST fetch + ReadableStream and contains zero EventSource calls."""
         resp = self.client.get("/")
         self.assertEqual(resp.status_code, 200)
-        h5_src = (PROJECT_ROOT / "h5-frontend" / "src" / "App.jsx").read_text(encoding="utf-8")
-        self.assertIn("fetch(", h5_src)
-        self.assertIn("/api/v1/chat/stream", h5_src)
-        self.assertIn("getReader()", h5_src)
-        self.assertIn("TextDecoder", h5_src)
+        app_src = (PROJECT_ROOT / "h5-frontend" / "src" / "App.jsx").read_text(encoding="utf-8")
+        self.assertIn("fetch(", app_src)
+        self.assertIn("/api/v1/chat/stream", app_src)
+        self.assertIn("getReader()", app_src)
+        self.assertIn("TextDecoder", app_src)
+        h5_src = "\n".join(
+            p.read_text(encoding="utf-8")
+            for p in sorted((PROJECT_ROOT / "h5-frontend" / "src").rglob("*.jsx"))
+        )
         self.assertNotIn("new EventSource", h5_src)
         self.assertNotIn("EventSource(", h5_src)
         for required_ui_token in (

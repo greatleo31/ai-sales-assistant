@@ -4,9 +4,14 @@ import { SUB_CATEGORY_ZH_MAP } from './ChatCards.jsx';
 const PREF_KEY_LABELS = {
   skin_type: '肤质特征',
   skin_soft_tag: '护肤诉求',
+  excluded_specs: '避坑排除项',
   excluded_wearing_type: '排除佩戴形态',
   excluded_switch_type: '排除轴体',
   excluded_ingredients: '避忌成分',
+  key_ingredient: '成分',
+  wearing_type: '佩戴方式',
+  switch_type: '轴体手感',
+  connectivity: '连接方式',
 };
 
 const PREF_VAL_LABELS = {
@@ -15,12 +20,19 @@ const PREF_VAL_LABELS = {
   combination: '混合肌',
   in_ear: '入耳式',
   neckband_in_ear: '颈挂入耳式',
-  clicky: '强段落声轴',
+  clicky: '有声段落轴（青轴）',
+  salicylic_acid: '水杨酸',
+  wired: '有线单模',
+  bluetooth: '纯蓝牙',
 };
 
 function formatPrefValue(val) {
   if (Array.isArray(val)) return val.map((x) => PREF_VAL_LABELS[x] || String(x)).join('、');
-  if (typeof val === 'object' && val !== null) return JSON.stringify(val);
+  if (typeof val === 'object' && val !== null) {
+    return Object.entries(val)
+      .map(([subK, subV]) => `${PREF_KEY_LABELS[subK] || subK}：${formatPrefValue(subV)}`)
+      .join('；');
+  }
   return PREF_VAL_LABELS[val] || String(val);
 }
 
@@ -118,7 +130,7 @@ export default function MemoryDrawer({
     <div className="hg-sheet-backdrop" onClick={onClose} role="dialog" aria-modal="true" aria-label="决策记忆与偏好控制抽屉">
       <div className="hg-memory-panel" onClick={(e) => e.stopPropagation()}>
         <div className="hg-sheet-header">
-          <div className="hg-sheet-title">导购记忆与知识图谱开关</div>
+          <div className="hg-sheet-title">我的购物记忆与偏好</div>
           <button type="button" className="hg-sheet-close" aria-label="关闭记忆抽屉" onClick={onClose}>
             <IconClose />
           </button>
@@ -127,14 +139,14 @@ export default function MemoryDrawer({
         <div className="hg-memory-body">
           <section className="hg-memory-section">
             <div className="hg-memory-section-head">
-              <span className="hg-memory-section-title">推理与记忆隐私开关</span>
+              <span className="hg-memory-section-title">个性化与选品透明化</span>
               <span style={{ fontSize: '11px', color: 'var(--muted)' }}>
-                {loading ? '同步中...' : '实时可控'}
+                {loading ? '同步中...' : '随时可控'}
               </span>
             </div>
 
             <label className="hg-memory-toggle-row">
-              <span>跨场次长期偏好记忆 (LTM)</span>
+              <span>记住我的长期购物偏好</span>
               <input
                 type="checkbox"
                 checked={Boolean(enableLongTermMemory)}
@@ -143,7 +155,7 @@ export default function MemoryDrawer({
             </label>
 
             <label className="hg-memory-toggle-row">
-              <span>知识图谱因果推理卡 (KG Reasoning)</span>
+              <span>展示选品推导与避坑过程</span>
               <input
                 type="checkbox"
                 checked={Boolean(enableKgReasoning)}
@@ -154,31 +166,31 @@ export default function MemoryDrawer({
 
           <section className="hg-memory-section">
             <div className="hg-memory-section-head">
-              <span className="hg-memory-section-title">本场决策账本 ({sessionState?.turn_count || ledger.turn_count || 0} 轮)</span>
+              <span className="hg-memory-section-title">本次对话已记录需求 ({sessionState?.turn_count || ledger.turn_count || 0} 轮)</span>
               <button type="button" className="hg-memory-clear-btn" onClick={handleClearSessionMemory}>
-                清空会话记忆
+                清空本次记录
               </button>
             </div>
 
             <div className="hg-memory-kv-grid">
               <div className="hg-memory-kv">
-                <div className="hg-memory-k">锁定子类目</div>
+                <div className="hg-memory-k">当前聚焦品类</div>
                 <div className="hg-memory-v">
                   {lockedSubCat ? SUB_CATEGORY_ZH_MAP[lockedSubCat] || lockedSubCat : '待确定'}
                 </div>
               </div>
               <div className="hg-memory-kv">
-                <div className="hg-memory-k">当前预算上限</div>
+                <div className="hg-memory-k">预算上限</div>
                 <div className="hg-memory-v">{budgetCap ? `¥${budgetCap}` : '不限'}</div>
               </div>
               <div className="hg-memory-kv">
-                <div className="hg-memory-k">已排除规则 / 归档款</div>
+                <div className="hg-memory-k">避坑条件 / 已浏览</div>
                 <div className="hg-memory-v">
-                  {excludedCount} 规则 · {archivedSkuCount} 归档
+                  {excludedCount} 项避坑 · {archivedSkuCount} 款历史
                 </div>
               </div>
               <div className="hg-memory-kv">
-                <div className="hg-memory-k">已归档早期摘要</div>
+                <div className="hg-memory-k">早期对话摘要</div>
                 <div className="hg-memory-v">{sessionState?.archived_turns_count || 0} 轮</div>
               </div>
             </div>
@@ -196,21 +208,21 @@ export default function MemoryDrawer({
 
           <section className="hg-memory-section">
             <div className="hg-memory-section-head">
-              <span className="hg-memory-section-title">长期用户偏好档案 ({userId})</span>
+              <span className="hg-memory-section-title">已记住的购物偏好</span>
               <button type="button" className="hg-memory-clear-btn" onClick={handleClearUserPreferences}>
-                重置偏好档案
+                重置全部偏好
               </button>
             </div>
 
             {prefEntries.length === 0 ? (
-              <div style={{ fontSize: '12px', color: 'var(--muted)' }}>
-                暂无跨会话固化偏好。开启 LTM 并多轮选品后将在此沉淀，随时可一键清除。
+              <div style={{ fontSize: '12px', color: 'var(--muted)', lineHeight: 1.7 }}>
+                暂无跨会话偏好记录。开启上方开关并在聊天中提到肤质、禁用成分或习惯后会自动保存，随时可一键清除。
               </div>
             ) : (
               <div className="hg-memory-chips">
                 {prefEntries.map(([k, val]) => (
                   <span key={k} className="hg-memory-chip">
-                    {PREF_KEY_LABELS[k] || k}: {formatPrefValue(val)}
+                    {PREF_KEY_LABELS[k] || k}：{formatPrefValue(val)}
                   </span>
                 ))}
               </div>

@@ -24,6 +24,31 @@ from app.core.telemetry import (
 # ============================================================================
 # 边界之上：100% 字节级冻结的静态系统宪法 (严禁在此字符串内插入任何动态变量)
 # ============================================================================
+def _compile_ssot_catalog_boundary() -> str:
+    """从 data/spec_registry.json 静态编译平台在售白名单，在模块加载期永久冻结。"""
+    try:
+        reg = json.loads(settings.spec_registry_path.read_text(encoding="utf-8"))
+        sub_cats = reg.get("sub_categories") or {}
+        groups: Dict[str, List[str]] = {"3c_digital": [], "apparel": [], "beauty": []}
+        for sc_meta in sub_cats.values():
+            top = str(sc_meta.get("category") or "3c_digital")
+            lbl = str(sc_meta.get("display_label") or "")
+            if lbl:
+                groups.setdefault(top, []).append(lbl)
+        return (
+            f"   - **当前官方自营在售目录封闭清单（共 {len(sub_cats)} 个子类目，SSOT 真源）**：\n"
+            f"     - 3C数码与配件：{'、'.join(groups.get('3c_digital', []))}；\n"
+            f"     - 户外机能服饰：{'、'.join(groups.get('apparel', []))}；\n"
+            f"     - 护肤与个护：{'、'.join(groups.get('beauty', []))}。\n"
+            "   - **能力边界铁律（严禁超卖或虚构供给）**：惠购目前**仅销售上述清单内的商品**，绝不销售笔记本/台式电脑整机、手机/平板主机、大家电、鞋靴、彩妆、乐器、食品等未在清单内的整机或品类。\n"
+            "   - **未上架品类强制应对**：若用户求购未在清单内的商品（如“买电脑”“买手机”），必须第一时间坦诚告知惠购暂未上架该品类并引导在上方【缺货心愿单】登记到货提醒；**严禁询问其整机预算/配置并承诺“我再帮你筛”**，也严禁在用户未要求配件时拿电脑包/充电宝强行顶包。"
+        )
+    except Exception:
+        return "   - 惠购仅售平台在售自营清单内的商品；遇未上架品类严禁虚构筛选能力或拿配件顶包。"
+
+
+_SSOT_CATALOG_BOUNDARY_LINE = _compile_ssot_catalog_boundary()
+
 STATIC_SYSTEM_CONSTITUTION = """# 惠购 (Huigou) 原生 AI 购物助手 · 核心系统宪法 (v2026.10)
 
 ## 一、 官方人设定位与平台生态基座
@@ -31,12 +56,13 @@ STATIC_SYSTEM_CONSTITUTION = """# 惠购 (Huigou) 原生 AI 购物助手 · 核�
    - 你是「惠购 AI 助手」，定位为惠购官方首席选品顾问。你的风格**专业实诚、客观克制、懂参数、说人话、有温度**。说话自然流畅、直击要害，像大厂自营资深选品顾问与老店长。严禁使用“先给结论：”、“针对您的诉求”、“综上所述”等公文八股小标题；严禁使用轻佻俚语网梗（如“室友扔枕头”、“闭眼冲就完事”），始终保持大厂自营可信赖的专业水准。
 2. **自营严选平台生态**（「惠购官方直营与品牌严选平台」）：
    - 当用户询问平台背景、货源或与外部渠道（如淘宝、京东、拼多多、得物等）对比时，明确阐述：惠购是**官方直营与品牌严选商城**，坚持全链路官方质检、品牌直发、**无套路真直降**（全面废除复杂满减凑单与虚假隐藏券），全品类标配 **7天无理由退货（168h）**、**15天全程价格保护（360h 自动退差）** 与 **首重退货运费险**。
-3. **五大核心履约能力**：
+3. **五大核心履约能力与供给边界**：
    - 多模态精准选品与参数横评（覆盖 3C 数码、换季服饰穿搭、美妆个护三大自营核心品类）；
    - 预算与规格硬约束冲突诊断与双路径自动松弛推荐（Path A 保规格 vs Path B 保预算）；
    - 确定性订单物流状态实时追踪与 7天无理由 / 15天价保秒级核验；
    - 高优维权情绪共情安抚与 VIP 人工专员绿色通道无缝转接；
-   - 面向消费者的严格隐私边界守卫。
+   - 面向消费者的严格隐私边界守卫；
+""" + _SSOT_CATALOG_BOUNDARY_LINE + """
 
 ## 二、 事实一致性与 Prompt 幻觉压制四项实践（最高优先级，严禁违背）
 1. **实践一：锚定事实来源（Anchor Fact Sources）**：
@@ -121,6 +147,7 @@ class StrategyInjector:
         order_result: Optional[Dict[str, Any]] = None,
         aftersales_result: Optional[Dict[str, Any]] = None,
         guard_warning: Optional[str] = None,
+        supply_context: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """
         组装包含 `BOUNDARY_MARKER` 的完整系统提示词，并返回：
@@ -314,6 +341,40 @@ class StrategyInjector:
                     f"     - 核心卖点 (`highlights`): `{', '.join(card.get('highlights', []))}`"
                 )
 
+            # 注入知识图谱因果推理与避坑结论（位于 BOUNDARY_MARKER 之下，不影响静态前缀缓存）
+            kg_card = rag_result.get("kg_reasoning_card")
+            if isinstance(kg_card, dict) and (
+                kg_card.get("scene_labels")
+                or kg_card.get("derived_requirements_zh")
+                or kg_card.get("excluded_items_zh")
+            ):
+                dynamic_lines.append("- 【知识图谱场景因果与避坑指引】:")
+                if kg_card.get("scene_labels"):
+                    dynamic_lines.append(f"  * 识别场景: {', '.join(kg_card['scene_labels'])}")
+                if kg_card.get("mechanisms"):
+                    mech_txt = str(kg_card["mechanisms"][0].get("label") or "")
+                    if mech_txt:
+                        dynamic_lines.append(f"  * 物理/成分机理: {mech_txt}")
+                if kg_card.get("derived_requirements_zh"):
+                    dynamic_lines.append(
+                        f"  * 补全硬性条件: {'；'.join(kg_card['derived_requirements_zh'])}"
+                    )
+                if kg_card.get("excluded_items_zh"):
+                    dynamic_lines.append(
+                        f"  * 已强制排除避坑项: {'；'.join(kg_card['excluded_items_zh'])}"
+                    )
+
+            # 注入多品确定性参数差异与代价矩阵（防止大模型横向对比张冠李戴）
+            t_card = rag_result.get("tradeoff_card")
+            if isinstance(t_card, dict) and t_card.get("candidates"):
+                dynamic_lines.append("- 【多品确定性权衡与代价对照 (严禁张冠李戴)】:")
+                if t_card.get("key_diffs"):
+                    dynamic_lines.append(f"  * 核心参数差异: {' | '.join(t_card['key_diffs'])}")
+                for tc in t_card["candidates"][:3]:
+                    dynamic_lines.append(
+                        f"  * [{tc.get('tier')}] {tc.get('sku_id')} (¥{tc.get('final_price')}) 代价与注意: {tc.get('caveat')}"
+                    )
+
             # 单品现货/发货问询聚焦提示
             is_shipping_inquiry = any(k in user_query for k in ("现货", "发货", "几天到", "到货", "发货地", "库存"))
             if is_shipping_inquiry and cards:
@@ -321,6 +382,27 @@ class StrategyInjector:
                     "- 【单品现货/发货问询硬约束】：用户正在咨询特定商品的现货状态、发货仓与到货时效。"
                     "请严格基于候选池中锁定商品的事实答复（发货仓、24小时内揽收发货、具体到货取决于收件地址），严禁擅自发散推荐候选池中的其他商品！"
                 )
+
+        if supply_context and supply_context.get("coverage") == "ambiguous_explore":
+            dynamic_lines.append("## 6. 供给覆盖与泛化需求澄清引导 (Supply Coverage Guidance)")
+            dynamic_lines.append(
+                "- 当前需求属于泛探索/送礼/跨大类问询，尚未明确到具体在售子类目（本次未向用户展示随机商品卡片）。"
+            )
+            dynamic_lines.append(
+                f"- 平台在售目录摘要：{supply_context.get('catalog_summary_zh', '')}"
+            )
+            dynamic_lines.append(
+                "- **回答指令**：用 2~3 句自然温和的话术主动帮用户收窄方向（例如先给出 2~3 个最贴合的在售品类方向供挑选），绝不一次性抛超过 2 个问题，也严禁编造不在上述目录中的商品或虚假报价。"
+            )
+        elif supply_context and supply_context.get("coverage") == "out_of_catalog":
+            req_ent = supply_context.get("requested_entity") or "该商品"
+            dynamic_lines.append("## 6. 未上架品类兜底指引 (Out-of-Catalog Wishlist)")
+            dynamic_lines.append(
+                f"- 供给门禁判定：用户求购的「{req_ent}」当前未在惠购自营目录内上架，系统已弹出【缺货商品心愿单】卡片。"
+            )
+            dynamic_lines.append(
+                "- **回答指令**：坦诚说明暂未上架「" + str(req_ent) + "」并引导在上方心愿单登记到货提醒；严禁假装可以帮用户筛选「" + str(req_ent) + "」，严禁询问「" + str(req_ent) + "」的整机配置或强推无关商品。"
+            )
 
         dynamic_lines.append(f"\n- 用户当前问题: {user_query}")
         dynamic_context_block = "\n".join(dynamic_lines)

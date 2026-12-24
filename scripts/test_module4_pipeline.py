@@ -278,10 +278,14 @@ class TestModule4Pipeline(unittest.TestCase):
         # 验证根路径 / 与 C 端移动导购助手流式契约
         page_resp = self.client.get("/")
         self.assertEqual(page_resp.status_code, 200)
-        h5_src = (ROOT_DIR / "h5-frontend" / "src" / "App.jsx").read_text(encoding="utf-8")
-        self.assertIn("/api/v1/chat/stream", h5_src)
-        self.assertIn("getReader()", h5_src)
-        self.assertIn("TextDecoder", h5_src)
+        app_src = (ROOT_DIR / "h5-frontend" / "src" / "App.jsx").read_text(encoding="utf-8")
+        self.assertIn("/api/v1/chat/stream", app_src)
+        self.assertIn("getReader()", app_src)
+        self.assertIn("TextDecoder", app_src)
+        h5_src = "\n".join(
+            p.read_text(encoding="utf-8")
+            for p in sorted((ROOT_DIR / "h5-frontend" / "src").rglob("*.jsx"))
+        )
         self.assertIn("price_explain_card", h5_src)
         self.assertNotIn("EventSource", h5_src, "C端前端严禁使用原生 EventSource")
 
