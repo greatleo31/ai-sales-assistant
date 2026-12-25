@@ -204,60 +204,67 @@ def make_fig1_architecture(data: Dict[str, Any]) -> None:
     # Dashed experimental arrow to offline cross-lingual module
     _polyline_arrow(ax, [(7.70, 5.53), (8.06, 5.53)], color=SLATE, lw=1.25, ls="--")
 
-    # Layer 3 (online solid tracks + explicitly annotating offline GA/branch_guard evaluation)
+    # Layer 3: 左侧拆为两个上下叠放清晰框（线上实线框 + 离线实验虚线框），彻底杜绝混框和越界！
     _draw_box(
-        ax, 1.58, 2.44, 4.48, 1.52,
-        "导购推理轨：知识图谱多跳搜索与双路径松弛",
-        f"线上：HuigouDomainKG（{kg['total_nodes']} 节点 / {kg['total_triples']} 边）+ 场景推导/补缺 A*\n"
-        "双路径松弛：Path A（保规格）与 Path B（保预算）优先求解\n"
-        "离线实验：BFS / 保守权重 A* / GA 调参 / MCTS 与 branch_guard",
-        fc="white", ec=AMBER, title_size=9.6, sub_size=8.2,
+        ax, 1.56, 3.06, 4.54, 0.96,
+        "导购推理轨（线上主链）",
+        f"HuigouDomainKG（{kg['total_nodes']} 节点 / {kg['total_triples']} 边）\n"
+        "双路径松弛优先 · 缺候选时触发 A* 补齐",
+        fc="white", ec=AMBER, title_size=9.5, sub_size=8.0,
     )
     _draw_box(
-        ax, 6.45, 2.44, 4.48, 1.52,
-        "售后仲裁轨：神经-符号双轨混合推理仲裁器",
-        "第一阶段：一阶谓词正向链 + 支持集剪枝 + 白盒证明树\n"
-        "第二阶段：D-S 多源证据融合（Murphy 修正）\n"
-        "Mamdani 模糊推理（超期+信誉）与 0.55/0.45 联合裁决",
-        fc="white", ec=AMBER, title_size=9.6, sub_size=8.2,
+        ax, 1.56, 2.28, 4.54, 0.64,
+        "多内核与门禁实验（离线）",
+        "BFS / 保守 A* / GA 调参 / MCTS + branch_guard",
+        fc="#FFFDF7", ec=SLATE, ls="--", title_size=9.0, sub_size=7.8,
+    )
+    _draw_box(
+        ax, 6.45, 2.34, 4.48, 1.62,
+        "售后仲裁轨：神经-符号双轨仲裁器",
+        "第一阶段：一阶谓词正向链 + 支持集剪枝\n"
+        "第二阶段：D-S 证据融合（Murphy 修正）\n"
+        "Mamdani 模糊推理与 0.55/0.45 联合裁决",
+        fc="white", ec=AMBER, title_size=9.5, sub_size=8.2,
     )
 
-    # Gap 2->3 bus (y=4.49)
+    # Gap 2->3 bus (y=4.49) -> enters online left top (3.83, 4.04) and right top (8.69, 3.98)
     ax.plot([6.25, 6.25], [5.00, 4.49], color=STEEL, lw=1.35, zorder=4)
-    ax.plot([3.82, 8.69], [4.49, 4.49], color=STEEL, lw=1.35, zorder=4)
-    _arrow(ax, 3.82, 4.49, 3.82, 3.98, color=STEEL)
+    ax.plot([3.83, 8.69], [4.49, 4.49], color=STEEL, lw=1.35, zorder=4)
+    _arrow(ax, 3.83, 4.49, 3.83, 4.04, color=STEEL)
     _arrow(ax, 8.69, 4.49, 8.69, 3.98, color=STEEL)
 
     # Layer 4
     _draw_box(
-        ax, 1.58, 0.50, 4.48, 0.94,
+        ax, 1.56, 0.50, 4.54, 0.94,
         "运行时 L3 幻觉校验与补丁自愈",
-        "流式输出后整段执行数值闭包校验 · 违禁/越权/泄露拦截\n检出违规时下发 grounding_patch 替换并写入审计日志",
-        fc="#F1EEFA", ec="#5B4B8A", title_size=9.6, sub_size=8.2,
+        "流式输出后整段校验数值闭包与违规话术\n检出违规时下发 grounding_patch 替换并审计",
+        fc="#F1EEFA", ec="#5B4B8A", title_size=9.5, sub_size=8.1,
     )
     _draw_box(
         ax, 6.45, 0.50, 4.48, 0.94,
         "单一事实真源（SSOT）与审计存储",
-        f"{kg['sku_count']} SKU / {kg['sub_category_count']} 子类目目录 · 规格注册表 · 平台规则\n订单真源 · 本地向量镜像与临时隔离评测库",
-        fc="white", ec="#5B4B8A", title_size=9.6, sub_size=8.2,
+        f"{kg['sku_count']} SKU / {kg['sub_category_count']} 子类目 · 规格表 · 规则库\n订单真源 · 本地向量镜像与隔离评测库",
+        fc="white", ec="#5B4B8A", title_size=9.5, sub_size=8.1,
     )
 
-    # Gap 3->4 bus (y=1.93)
-    ax.plot([3.82, 3.82], [2.42, 1.93], color="#5B4B8A", lw=1.35, zorder=4)
-    ax.plot([8.69, 8.69], [2.42, 1.93], color="#5B4B8A", lw=1.35, zorder=4)
-    ax.plot([3.82, 8.69], [1.93, 1.93], color="#5B4B8A", lw=1.35, zorder=4)
-    _arrow(ax, 3.82, 1.93, 3.82, 1.46, color="#5B4B8A")
-    _arrow(ax, 6.43, 0.97, 6.08, 0.97, color="#5B4B8A")
+    # Gap 3->4 bus (y=1.93): left online box connects via outer inner channel cleanly?
+    # Note: online box bottom is y=3.06, offline box is y=2.28..2.92. Keep vertical flow from Layer 3 bottom (y=2.26) -> y=1.93 -> Guard!
+    ax.plot([3.83, 3.83], [2.26, 1.93], color="#5B4B8A", lw=1.35, zorder=4)
+    ax.plot([8.69, 8.69], [2.32, 1.93], color="#5B4B8A", lw=1.35, zorder=4)
+    ax.plot([3.83, 8.69], [1.93, 1.93], color="#5B4B8A", lw=1.35, zorder=4)
+    _arrow(ax, 3.83, 1.93, 3.83, 1.46, color="#5B4B8A")
+    _arrow(ax, 6.43, 0.97, 6.12, 0.97, color="#5B4B8A")
 
-    # Right outer dashed channel: offline cross-lingual module reads SSOT
+    # Right outer dashed channel: shifted further right to x=12.10 with clean margin!
+    ax.set_xlim(-0.78, 12.95)
     _polyline_arrow(
         ax,
-        [(10.95, 5.53), (11.88, 5.53), (11.88, 0.97), (10.95, 0.97)],
+        [(10.95, 5.53), (12.05, 5.53), (12.05, 0.97), (10.95, 0.97)],
         color=SLATE, lw=1.2, ls="--",
     )
     ax.text(
-        11.88, 3.25, "离线目录\n回查与核验",
-        ha="center", va="center", fontsize=8.4, color=SLATE,
+        12.05, 3.25, "离线目录\n回查核验",
+        ha="center", va="center", fontsize=8.3, color=SLATE,
         bbox=dict(boxstyle="round,pad=0.25", facecolor="white", edgecolor="#CBD5E1", lw=0.9),
         zorder=6,
     )
@@ -340,6 +347,7 @@ def make_fig2_retrieval_crosslingual(data: Dict[str, Any]) -> None:
     bottom_w = [c + r for c, r in zip(correct, refused)]
     ax2.bar(x2, wrong, width=w2, bottom=bottom_w, color=CRIMSON, alpha=0.90, label="错误报价（事实幻觉）", edgecolor="white")
 
+    total_cl = ov[m_keys[0]]["total"]
     for i in range(len(groups)):
         ax2.text(x2[i], correct[i] / 2, f"{correct[i]}", ha="center", va="center",
                  color="white", fontsize=9.2, fontweight="bold")
@@ -350,17 +358,18 @@ def make_fig2_retrieval_crosslingual(data: Dict[str, Any]) -> None:
             ax2.text(x2[i], bottom_w[i] + wrong[i] / 2, f"{wrong[i]}", ha="center", va="center",
                      color="white", fontsize=9.0, fontweight="bold")
         elif wrong[i] > 0:
-            ax2.text(x2[i], 448, f"错报 {wrong[i]} 条", ha="center", va="bottom",
+            ax2.text(x2[i], total_cl + 8, f"错报 {wrong[i]} 条", ha="center", va="bottom",
                      color=CRIMSON, fontsize=8.6, fontweight="bold")
         else:
-            ax2.text(x2[i], 448, "错报 0 条\n(已答精确率 100%)", ha="center", va="bottom",
+            prec_pct = ov[m_keys[i]]["precision_on_answered"] * 100
+            ax2.text(x2[i], total_cl + 8, f"错报 0 条\n(已答精确率 {prec_pct:.1f}%)", ha="center", va="bottom",
                      color=TEAL, fontsize=8.3, fontweight="bold")
 
     ax2.set_xticks(x2)
     ax2.set_xticklabels(groups, fontsize=9.2)
-    ax2.set_ylabel("跨语言询价样本数（共 440 题）", fontsize=10.0)
-    ax2.set_ylim(0, 575)
-    ax2.set_title("(b) 斯瓦希里语 440 题询价三阶段结果分布", fontsize=10.8, fontweight="bold", pad=10, color=TEXT)
+    ax2.set_ylabel(f"跨语言询价样本数（共 {total_cl} 题）", fontsize=10.0)
+    ax2.set_ylim(0, total_cl * 1.31)
+    ax2.set_title(f"(b) 斯瓦希里语 {total_cl} 题询价三阶段结果分布", fontsize=10.8, fontweight="bold", pad=10, color=TEXT)
     ax2.grid(axis="y", linestyle="--", alpha=0.35, color="#94A3B8")
     ax2.set_axisbelow(True)
     ax2.spines["top"].set_visible(False)
@@ -381,13 +390,19 @@ def make_fig3_kg_multihop(data: Dict[str, Any]) -> None:
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12.2, 4.7), dpi=300)
     fig.subplots_adjust(wspace=0.28)
 
-    # 左图：按跳数 (2/3/4 跳) 的平均扩展节点数对比（BFS vs A* 手工 vs A* 保守可采纳 vs A* GA）
-    hops = ["2 跳\n(6题)", "3 跳\n(13题)", "4 跳\n(4题)", "盲测总平均\n(23题)"]
+    # 左图：按跳数 (2/3/4 跳) 的平均扩展节点数对比（BFS vs A* 手工 vs A* 保守权重 vs A* GA）
+    bt_total = bt["bfs"]["total"]
+    hops = [
+        f"2 跳\n({bt['bfs']['by_hops']['2']['total']}题)",
+        f"3 跳\n({bt['bfs']['by_hops']['3']['total']}题)",
+        f"4 跳\n({bt['bfs']['by_hops']['4']['total']}题)",
+        f"盲测总平均\n({bt_total}题)",
+    ]
     models = [
-        ("bfs", "BFS 基线 (95.7%)", SLATE),
-        ("astar_manual", "A* 手工权重 (100%)", STEEL),
-        ("astar_conservative", "A* 保守权重 (100%)", TEAL),
-        ("astar_ga", "A* GA进化 (95.7%)", AMBER),
+        ("bfs", f"BFS 基线 ({bt['bfs']['opt_acc']*100:.1f}%)", SLATE),
+        ("astar_manual", f"A* 手工权重 ({bt['astar_manual']['opt_acc']*100:.1f}%)", STEEL),
+        ("astar_conservative", f"A* 保守权重 ({bt['astar_conservative']['opt_acc']*100:.1f}%)", TEAL),
+        ("astar_ga", f"A* GA进化 ({bt['astar_ga']['opt_acc']*100:.1f}%)", AMBER),
     ]
     x = np.arange(len(hops))
     w = 0.19
@@ -453,10 +468,11 @@ def make_fig3_kg_multihop(data: Dict[str, Any]) -> None:
     ax2.spines["right"].set_visible(False)
     ax2.legend(loc="upper center", ncol=2, frameon=True, facecolor="white", edgecolor=BORDER, fontsize=8.0, columnspacing=0.9)
 
-    # 顶下纯白空白区注释框（绝不覆盖任何柱体）
+    # 顶下纯白空白区注释框（全部数值动态读取 JSON）
     reasons = fi["with_guard"]["reasons"]
+    exp_drop = (1.0 - fi["with_guard"]["avg_expanded"] / max(fi["without_guard"]["avg_expanded"], 1e-9)) * 100.0
     info_txt = (
-        f"平均扩展：{fi['without_guard']['avg_expanded']:.2f} → {fi['with_guard']['avg_expanded']:.2f}（降 65.0%） | "
+        f"平均扩展：{fi['without_guard']['avg_expanded']:.2f} → {fi['with_guard']['avg_expanded']:.2f}（降 {exp_drop:.1f}%） | "
         f"拦截 {fi['with_guard']['guard_pruned']} 次（无关 {reasons['unrelated_policy']} · 冗余 {reasons['redundant_relaxation']} · 欺诈 {reasons['fraud_veto']}）"
     )
     ax2.text(
@@ -518,14 +534,15 @@ def make_fig4_pruning_zadeh(data: Dict[str, Any]) -> None:
     ax2.plot(ks, m_buyer, "-s", color=NAVY, lw=2.2, ms=5.0, label="Murphy 修正：买家责任")
     ax2.plot(ks, m_seller, "-^", color=TEAL, lw=2.0, ms=4.8, label="Murphy 修正：商家/物流责任（对称）")
 
-    ax2.axvline(0.9999, color=SLATE, linestyle=":", linewidth=1.1, alpha=0.65, zorder=2)
+    last_cs = cs[-1]
+    ax2.axvline(last_cs["conflict_k"], color=SLATE, linestyle=":", linewidth=1.1, alpha=0.65, zorder=2)
     ax2.annotate(
-        "K=0.9999 极端冲突\n经典 Dempster = 1.0000\nMurphy 修正 = 0.0002",
-        xy=(0.9999, 0.80),
-        xytext=(0.64, 0.78),
+        f"K={last_cs['conflict_k']:.4f}\n经典 = {last_cs['dempster']['buyer']:.4f}\nMurphy = {last_cs['murphy']['buyer']:.4f}",
+        xy=(last_cs["conflict_k"], 0.85),
+        xytext=(0.73, 0.84),
         ha="left", va="center",
-        fontsize=8.2, color=NAVY, fontweight="bold",
-        bbox=dict(boxstyle="round,pad=0.34", facecolor="#F4F7FB", edgecolor=BORDER, lw=0.9),
+        fontsize=8.0, color=NAVY, fontweight="bold",
+        bbox=dict(boxstyle="round,pad=0.30", facecolor="#F4F7FB", edgecolor=BORDER, lw=0.9),
         arrowprops=dict(arrowstyle="->", color=NAVY, lw=1.0),
     )
 
@@ -594,7 +611,8 @@ def make_fig5_e2e_and_guard(data: Dict[str, Any]) -> None:
     ax1.invert_yaxis()
     ax1.set_xlabel("单次推理与核验耗时 (ms)", fontsize=10.0)
     ax1.set_xlim(0, 5.15)
-    ax1.set_title("(a) 端到端全量评测各场景延迟分布（通过率 100%）", fontsize=10.4, fontweight="bold", pad=10, color=TEXT)
+    st_pass = e2e["single_turn"]["overall_pass_rate_pct"]
+    ax1.set_title(f"(a) 离线端到端各场景延迟分布（给定路由断言 {st_pass:.1f}%）", fontsize=10.0, fontweight="bold", pad=10, color=TEXT)
     ax1.grid(axis="x", linestyle="--", alpha=0.35, color="#94A3B8")
     ax1.set_axisbelow(True)
     ax1.spines["top"].set_visible(False)

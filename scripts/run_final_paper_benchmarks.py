@@ -84,7 +84,7 @@ def retrieval_and_e2e(skip, db_path):
                      ablation=runner.run_experiment_1_retrieval_ab())
     def strict_multiturn_replay():
         top_checked = top_matched = status_checked = status_matched = path_checked = path_matched = 0
-        top_mismatches, status_mismatches = [], []
+        top_mismatches, status_mismatches, path_mismatches = [], [], []
         for sess in runner.multiturn_data["sessions"]:
             cur_sub = None
             for turn in sess["turns"]:
@@ -120,12 +120,17 @@ def retrieval_and_e2e(skip, db_path):
                     pb = (rel.get("path_b") or {}).get("sku_id")
                     if pa == turn["expected_path_a_sku"] and pb == turn["expected_path_b_sku"]:
                         path_matched += 1
+                    else:
+                        path_mismatches.append(dict(session=sess["session_id"], turn=turn["turn_id"],
+                                                    expected=[turn["expected_path_a_sku"], turn["expected_path_b_sku"]],
+                                                    actual=[pa, pb]))
         return dict(
             top_sku_checked=top_checked, top_sku_matched=top_matched,
-            top_sku_mismatches=top_mismatches[:5],
+            top_sku_mismatches=top_mismatches,
             constraint_status_checked=status_checked, constraint_status_matched=status_matched,
-            constraint_status_mismatches=status_mismatches[:5],
+            constraint_status_mismatches=status_mismatches,
             path_ab_checked=path_checked, path_ab_matched=path_matched,
+            path_ab_mismatches=path_mismatches,
         )
 
     # run_eval routes by the benchmark's supplied intent for non-safety scenarios.

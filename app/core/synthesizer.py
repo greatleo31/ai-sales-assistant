@@ -162,11 +162,13 @@ def synthesize_deterministic_response(
                     "discount_amount",
                     round(float(card["original_price"]) - float(card["final_price"]), 2),
                 )
-                path_label = (
-                    "方案 A（保规格·微调预算）"
-                    if card.get("relaxation_path") == "relax_budget"
-                    else "方案 B（保预算·微调规格）"
-                )
+                rpath_norm = str(card.get("relaxation_path") or "").strip().lower()
+                if rpath_norm in ("a", "path_a", "relax_budget"):
+                    path_label = "方案 A（保规格·微调预算）"
+                elif rpath_norm in ("b", "path_b", "relax_spec"):
+                    path_label = "方案 B（保预算·微调规格）"
+                else:
+                    path_label = "折中备选方案"
                 tier_tag = "【首选】" if idx == 0 else f"【备选 {idx}】"
                 caveat = build_sku_caveat(card, get_spec_registry(), cards[:3])
                 parts.append(
@@ -174,7 +176,10 @@ def synthesize_deterministic_response(
                     f"【代价与注意事项】{caveat}。"
                 )
             # 补充条件改变反转句（取 Path A 真实价格作为放宽阈值）
-            path_a_card = next((c for c in cards if c.get("relaxation_path") == "relax_budget"), cards[0])
+            path_a_card = next(
+                (c for c in cards if str(c.get("relaxation_path") or "").strip().lower() in ("a", "path_a", "relax_budget")),
+                cards[0],
+            )
             parts.append(
                 f"只有当您的预算放宽至 ¥{path_a_card['final_price']} 以上，或者不再要求全部极限参数同时达标时，上述高配方案才可直接入手。"
             )

@@ -234,6 +234,34 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(len(rag.sku_halfvecs), 110)
         self.assertTrue(all(len(v) == 1024 for v in rag.sku_halfvecs.values()))
 
+    def test_conflict_synthesizer_labels_path_a_and_path_b_accurately(self):
+        from app.core.synthesizer import synthesize_deterministic_response
+        from app.services.multimodal_rag import MultimodalRAGEngine
+        rag = MultimodalRAGEngine()
+        queries = json.loads((ROOT / "data" / "eval_benchmark_50queries.json").read_text(encoding="utf-8"))["queries"]
+        conflict_qs = [q for q in queries if q["scenario_group"] == "conflict_relaxation"]
+        self.assertEqual(len(conflict_qs), 16)
+        for q in conflict_qs:
+            res = rag.search(q["query"], allow_remote_embedding=False)
+            self.assertEqual(res["constraint_status"], "relaxed")
+            txt = synthesize_deterministic_response(
+                user_query=q["query"],
+                jev_decision={"primary_intent": "product_recommend", "confidence_tier": "high"},
+                emotion_signal={"emotion_type": "neutral"},
+                rag_result=res,
+                order_result=None,
+                aftersales_result=None,
+            )
+            pa_id = res["relaxation"]["path_a"]["sku_id"]
+            pb_id = res["relaxation"]["path_b"]["sku_id"]
+            self.assertIn(f"方案 A（保规格·微调预算）：", txt)
+            self.assertIn(f"方案 B（保预算·微调规格）：", txt)
+            self.assertRegex(txt, rf"方案 A（保规格·微调预算）：[^\n]*\[\[SKU:{pa_id}\]\]")
+            self.assertRegex(txt, rf"方案 B（保预算·微调规格）：[^\n]*\[\[SKU:{pb_id}\]\]")
+            max_p = res["extracted_constraints"].get("max_price")
+            if max_p is not None:
+                self.assertLessEqual(float(res["relaxation"]["path_b"]["final_price"]), float(max_p))
+
 
 if __name__ == "__main__":
     unittest.main()

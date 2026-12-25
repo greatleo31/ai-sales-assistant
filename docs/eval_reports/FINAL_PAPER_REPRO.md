@@ -11,22 +11,23 @@ pip install -r requirements.txt
 pip install -r docs/eval_reports/requirements-paper.txt
 ```
 
-## 2. 一键复现四组量化实验
+## 2. 复现四组量化实验
 
 ```bash
 python -B scripts/run_final_paper_benchmarks.py
 ```
 
 - 产物：`docs/eval_reports/final_paper_benchmark_results.json`
-- 隔离约定：脚本在导入审计服务前自动将 `HUIGOU_ANALYTICS_DB_PATH` 重定向至临时目录 SQLite 并于结束时清理，不改动 `data/admin_analytics.db` 与 `data/eval_results_summary.json`。
+- 隔离约定：`run_final_paper_benchmarks.py` 与 `test_final_paper_modules.py` 在导入审计服务前自动将 `HUIGOU_ANALYTICS_DB_PATH` 重定向至临时目录 SQLite 并于结束时清理，不改动 `data/admin_analytics.db` 与 `data/eval_results_summary.json`。
 
-## 3. 重新生成论文学术配图
+## 3. 重新生成五张数据与架构配图
 
 ```bash
 python -B scripts/generate_final_paper_figures.py
 ```
 
-- 产物：`docs/eval_reports/paper_figures/fig1_*.png` 至 `fig5_*.png`（300 DPI，数值均直读 `final_paper_benchmark_results.json`）。
+- 产物：`docs/eval_reports/paper_figures/fig1_*.png` 至 `fig5_*.png`（300 DPI，全部实验数字均直读 `final_paper_benchmark_results.json`）。
+- 说明：`docs/eval_reports/paper_figures/fig6_dual_ui_showcase.png` 为启动双端 Web 服务后通过浏览器独立截取的实拍拼图，不由上述绘图脚本生成。
 
 ## 4. 回归测试与单一真源校验
 
