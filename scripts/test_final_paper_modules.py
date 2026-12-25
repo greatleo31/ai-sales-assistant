@@ -335,7 +335,7 @@ class ReportTests(unittest.TestCase):
                     cur_ev = line[7:].strip()
                 elif line.startswith("data: ") and cur_ev:
                     payload = line[6:]
-                    if cur_ev in ("decision_meta", "ui_cards"):
+                    if cur_ev in ("decision_meta", "ui_cards", "followup_pills"):
                         parsed[cur_ev] = json.loads(payload)
                     elif cur_ev == "text_delta":
                         parsed["text"] += json.loads(payload).get("delta", "")
@@ -353,11 +353,22 @@ class ReportTests(unittest.TestCase):
         self.assertIn("角质屏障受损", p2["text"])
         self.assertNotIn("尺码/接口适配", p2["text"])
 
+        p3_cards = p3["ui_cards"]["product_cards"]
+        p3_ids = [c["sku_id"] for c in p3_cards]
         self.assertEqual(p3["decision_meta"]["extracted_constraints"]["sub_category"], "facial_cream")
         self.assertEqual(p3["decision_meta"]["decision_ledger"]["locked_sub_category"], "facial_cream")
-        self.assertTrue(p3["ui_cards"]["product_cards"])
-        self.assertTrue(all(c["sub_category"] == "facial_cream" for c in p3["ui_cards"]["product_cards"]))
-        self.assertFalse(any(c["sku_id"] in ("SKU-3C-008", "SKU-3C-009") for c in p3["ui_cards"]["product_cards"]))
+        self.assertTrue(p3_cards)
+        self.assertTrue(all(c["sub_category"] == "facial_cream" for c in p3_cards))
+        self.assertFalse(any(sid in ("SKU-3C-008", "SKU-3C-009") for sid in p3_ids))
+        self.assertEqual([c["sku_id"] for c in p3["ui_cards"]["price_explain_cards"]], p3_ids)
+        if p3["ui_cards"].get("tradeoff_card"):
+            self.assertEqual([c["sku_id"] for c in p3["ui_cards"]["tradeoff_card"]["candidates"]], p3_ids)
+        if len(p3_cards) == 2:
+            self.assertIn("两档推荐", p3["text"])
+            self.assertNotIn("三档推荐", p3["text"])
+        for pill in (p3.get("followup_pills") or {}).get("pills", []):
+            if isinstance(pill, str) and pill.startswith("看 ") and pill.endswith("的详细参数"):
+                self.assertIn(p3_cards[0]["title"][:12], pill)
 
 
 if __name__ == "__main__":

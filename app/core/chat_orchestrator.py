@@ -1199,8 +1199,42 @@ class ShoppingAgentOrchestrator:
             )
             if is_single_item_fulfillment_query and rag_result and rag_result.get("product_cards"):
                 rag_result["product_cards"] = rag_result["product_cards"][:1]
-                if rag_result.get("price_explain_cards"):
-                    rag_result["price_explain_cards"] = rag_result["price_explain_cards"][:1]
+
+            # 统一派生卡片与追问与最终 product_cards 100% 顺序同步（价格卡、权衡对比卡、top_skus 与首推追问词）
+            if rag_result and rag_result.get("product_cards") is not None:
+                final_cards = rag_result["product_cards"]
+                final_ids = [c.get("sku_id") for c in final_cards if c.get("sku_id")]
+                old_pe_map = {
+                    pc.get("sku_id"): pc
+                    for pc in (rag_result.get("price_explain_cards") or [])
+                    if isinstance(pc, dict) and pc.get("sku_id")
+                }
+                from app.services.multimodal_rag import build_price_explain_card
+                from app.reasoning.tradeoff_engine import build_tradeoff_card
+                synced_pe = []
+                for sid in final_ids:
+                    if sid in old_pe_map:
+                        synced_pe.append(old_pe_map[sid])
+                    elif sid in self.rag_engine.sku_by_id:
+                        synced_pe.append(build_price_explain_card(self.rag_engine.sku_by_id[sid]))
+                rag_result["price_explain_cards"] = synced_pe
+                rag_result["top_skus"] = [
+                    self.rag_engine.sku_by_id[sid] for sid in final_ids if sid in self.rag_engine.sku_by_id
+                ]
+                eff_sub_for_tc = rag_result.get("sub_category") or (
+                    final_cards[0].get("sub_category") if final_cards else None
+                )
+                rag_result["tradeoff_card"] = (
+                    build_tradeoff_card(final_cards, self.rag_engine.spec_registry, sub_category=eff_sub_for_tc)
+                    if len(final_cards) >= 2
+                    else None
+                )
+                if final_cards and rag_result.get("followup_pills"):
+                    top_prefix = f"看 {final_cards[0]['title'][:12]} 的详细参数"
+                    rag_result["followup_pills"] = [
+                        (top_prefix if (isinstance(pl, str) and pl.startswith("看 ") and pl.endswith("的详细参数")) else pl)
+                        for pl in rag_result["followup_pills"]
+                    ]
 
         # ====================================================================
         # Step 4: 发送 SSE 事件 1 —— `event: decision_meta`

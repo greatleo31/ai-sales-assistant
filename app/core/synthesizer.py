@@ -203,11 +203,12 @@ def synthesize_deterministic_response(
                 "主流同城区域次日达，省外常规地区通常 2~3 天送达（具体以收货地址为准）。"
             )
 
-        # 满足硬约束的推荐（遵循沙利文三档 + 【代价与注意事项】）
+        # 满足硬约束的推荐（遵循沙利文分档 + 【代价与注意事项】）
         spec_reg = get_spec_registry()
         top_three = cards[:3]
         if len(top_three) >= 2:
-            parts.append("为您从惠购官方自营库筛选出符合硬约束的三档推荐（严格基于实测参数，未披露项均标为待核验）：")
+            tier_word = "三档" if len(top_three) >= 3 else "两档"
+            parts.append(f"为您从惠购官方自营库筛选出符合硬约束的{tier_word}推荐（严格基于实测参数，未披露项均标为待核验）：")
             for idx, card in enumerate(top_three):
                 sid = card["sku_id"]
                 pc = p_map.get(sid, {})
