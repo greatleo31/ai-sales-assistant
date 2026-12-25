@@ -854,8 +854,11 @@ class MultimodalRAGEngine:
                 logger.warning(f"[MultimodalRAGEngine] SQLite halfvec 加载告警: {exc}")
         if self.embeddings_cache_path.exists():
             try:
-                for sid, entry in json.loads(self.embeddings_cache_path.read_text(encoding="utf-8")).get("skus", {}).items():
-                    if isinstance(vec := entry.get("embedding"), list) and len(vec) == settings.embedding_dim:
+                raw_cache = json.loads(self.embeddings_cache_path.read_text(encoding="utf-8"))
+                sku_entries = raw_cache.get("sku_embeddings") or raw_cache.get("skus") or {}
+                for sid, entry in sku_entries.items():
+                    vec = entry.get("embedding") if isinstance(entry, dict) else entry
+                    if isinstance(vec, list) and len(vec) == settings.embedding_dim:
                         self.sku_halfvecs[sid] = quantize_to_halfvec_floats(vec)
             except Exception as exc:
                 logger.warning(f"[MultimodalRAGEngine] embeddings_cache.json 加载告警: {exc}")
