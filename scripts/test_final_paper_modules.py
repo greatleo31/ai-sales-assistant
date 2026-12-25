@@ -266,41 +266,41 @@ class ReportTests(unittest.TestCase):
         from app.core.synthesizer import synthesize_deterministic_response
         from app.services.multimodal_rag import MultimodalRAGEngine
         rag = MultimodalRAGEngine()
-        q = "帮我找个 20 元以内的 18 寸防震游戏本电脑包"
-        res = rag.search(q, allow_remote_embedding=False)
-        self.assertEqual(res["constraint_status"], "relaxed")
-        self.assertIsNone(res["relaxation"]["path_a"])
-        self.assertIsNotNone(res["relaxation"]["path_b"])
-        self.assertNotIn("两条最优方案", res["relaxation_reason"])
-        txt = synthesize_deterministic_response(
-            user_query=q,
-            jev_decision={"primary_intent": "product_recommend", "confidence_tier": "high"},
-            emotion_signal={"emotion_type": "neutral"},
-            rag_result=res,
-            order_result=None,
-            aftersales_result=None,
-        )
-        self.assertNotIn("两条最优方案", txt)
-        self.assertNotIn("放宽至 ¥18.9 以上", txt)
-        self.assertIn("方案 B（保预算·微调规格）", txt)
-        self.assertIn("折中备选方案", txt)
+        for q in (
+            "帮我找个 20 元以内的 18 寸防震游戏本电脑包",
+            "帮我找个 20 元以内 18 寸防震游戏本电脑包",
+        ):
+            res = rag.search(q, allow_remote_embedding=False)
+            self.assertEqual(res["constraint_status"], "relaxed", msg=q)
+            self.assertIsNone(res["relaxation"]["path_a"], msg=q)
+            self.assertIsNotNone(res["relaxation"]["path_b"], msg=q)
+            self.assertNotIn("两条最优方案", res["relaxation_reason"], msg=q)
+            txt = synthesize_deterministic_response(
+                user_query=q,
+                jev_decision={"primary_intent": "product_recommend", "confidence_tier": "high"},
+                emotion_signal={"emotion_type": "neutral"},
+                rag_result=res,
+                order_result=None,
+                aftersales_result=None,
+            )
+            self.assertNotIn("两条最优方案", txt, msg=q)
+            self.assertNotIn("放宽至 ¥18.9 以上", txt, msg=q)
+            self.assertIn("方案 B（保预算·微调规格）", txt, msg=q)
+            self.assertIn("折中备选方案", txt, msg=q)
 
     def test_kg_scene_query_overrides_stale_session_subcategory(self):
         import asyncio
         from app.core.chat_orchestrator import ShoppingAgentOrchestrator
         orch = ShoppingAgentOrchestrator()
-        conv = [
-            {"role": "user", "content": "帮我找个 20 元以内的 17 寸防震游戏本电脑包"},
-            {"role": "assistant", "content": "已为您推荐酷态科 17.3寸电脑包 [[SKU:SKU-3C-008]] 与毕亚兹 15.6寸电脑包 [[SKU:SKU-3C-009]]。"},
-        ]
+        sid = "test-3turn-scene-shift-session"
 
-        async def _collect():
+        async def _run_turn(query, history):
             events = []
             async for ev in orch.stream_chat(
-                query="刷酸翻车脸颊泛红刺痛，想修护皮肤屏障，预算100元以内",
-                session_id="test-scene-shift-session",
+                query=query,
+                session_id=sid,
                 user_id="test-user",
-                history=conv,
+                history=history,
                 allow_remote_llm=False,
                 allow_remote_embedding=False,
                 retrieval_mode="hybrid_rerank",
@@ -308,15 +308,56 @@ class ReportTests(unittest.TestCase):
                 enable_kg_reasoning=True,
             ):
                 events.append(ev)
-            return events
+            return "\n".join(events)
 
-        raw = "\n".join(asyncio.run(_collect()))
-        self.assertIn('"sub_category": "facial_cream"', raw)
-        self.assertIn("角质屏障受损", raw)
-        self.assertRegex(raw, r"SKU-BEA-00[456]")
-        self.assertNotIn("laptop_bag", raw)
-        self.assertNotIn("SKU-3C-008", raw)
-        self.assertNotIn("SKU-3C-009", raw)
+        async def _three_turns():
+            q1 = "帮我找个 20 元以内的 17 寸防震游戏本电脑包"
+            r1 = await _run_turn(q1, [])
+            hist1 = [
+                {"role": "user", "content": q1},
+                {"role": "assistant", "content": "方案 A：酷态科 17.3寸电脑包 [[SKU:SKU-3C-008]]；方案 B：毕亚兹 15.6寸电脑包 [[SKU:SKU-3C-009]]。"},
+            ]
+            q2 = "刷酸翻车脸颊泛红刺痛，想修护皮肤屏障，预算100元以内"
+            r2 = await _run_turn(q2, hist1)
+            hist2 = hist1 + [
+                {"role": "user", "content": q2},
+                {"role": "assistant", "content": "依据场景知识图谱推导，为您推荐理肤泉 B5多效修护霜 [[SKU:SKU-BEA-006]] 与适乐肤 C霜 [[SKU:SKU-BEA-004]]。"},
+            ]
+            q3 = "预算放宽到120元还有别的吗"
+            r3 = await _run_turn(q3, hist2)
+            return r1, r2, r3
+
+        def _parse_sse(raw_sse: str):
+            parsed = {"text": ""}
+            cur_ev = None
+            for line in raw_sse.splitlines():
+                if line.startswith("event: "):
+                    cur_ev = line[7:].strip()
+                elif line.startswith("data: ") and cur_ev:
+                    payload = line[6:]
+                    if cur_ev in ("decision_meta", "ui_cards"):
+                        parsed[cur_ev] = json.loads(payload)
+                    elif cur_ev == "text_delta":
+                        parsed["text"] += json.loads(payload).get("delta", "")
+            return parsed
+
+        r1, r2, r3 = asyncio.run(_three_turns())
+        p1, p2, p3 = _parse_sse(r1), _parse_sse(r2), _parse_sse(r3)
+
+        self.assertEqual([c["sku_id"] for c in p1["ui_cards"]["product_cards"][:2]], ["SKU-3C-008", "SKU-3C-009"])
+        self.assertEqual(p2["decision_meta"]["extracted_constraints"]["sub_category"], "facial_cream")
+        self.assertEqual(p2["decision_meta"]["decision_ledger"]["locked_sub_category"], "facial_cream")
+        self.assertEqual(p2["decision_meta"]["decision_ledger"]["specs_constraints"], {})
+        self.assertTrue(all(c["sub_category"] == "facial_cream" for c in p2["ui_cards"]["product_cards"]))
+        self.assertTrue(any(c["sku_id"] in ("SKU-BEA-004", "SKU-BEA-005", "SKU-BEA-006") for c in p2["ui_cards"]["product_cards"]))
+        self.assertIn("角质屏障受损", p2["text"])
+        self.assertNotIn("尺码/接口适配", p2["text"])
+
+        self.assertEqual(p3["decision_meta"]["extracted_constraints"]["sub_category"], "facial_cream")
+        self.assertEqual(p3["decision_meta"]["decision_ledger"]["locked_sub_category"], "facial_cream")
+        self.assertTrue(p3["ui_cards"]["product_cards"])
+        self.assertTrue(all(c["sub_category"] == "facial_cream" for c in p3["ui_cards"]["product_cards"]))
+        self.assertFalse(any(c["sku_id"] in ("SKU-3C-008", "SKU-3C-009") for c in p3["ui_cards"]["product_cards"]))
 
 
 if __name__ == "__main__":

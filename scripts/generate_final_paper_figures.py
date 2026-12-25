@@ -194,7 +194,8 @@ def make_fig1_architecture(data: Dict[str, Any]) -> None:
     # Layer 2 (left+mid online solid, right offline dashed)
     _draw_box(ax, 1.58, 5.02, 2.85, 1.02, "快慢双系统意图路由", "线上默认 3.5s / 评测 800ms\nFail-Closed 降级与情绪追踪", fc="white", ec=TEAL, title_size=9.9, sub_size=8.4)
     _draw_box(ax, 4.83, 5.02, 2.85, 1.02, "硬约束预过滤与混合检索", "子类目锁 · 数值/枚举过滤\nBM25 + 向量 RRF / 规则加权重排", fc="white", ec=TEAL, title_size=9.9, sub_size=8.2)
-    _draw_box(ax, 8.08, 5.02, 2.85, 1.02, "低资源双语对比重排（离线）", "22 类目双语锚点 · 对称 InfoNCE\n字段核验与选择性拒答", fc="#FFFDF7", ec=SLATE, ls="--", title_size=9.6, sub_size=8.3)
+    cl_cat_n = data["exp1_retrieval_and_cross_lingual"]["part_b_cross_lingual"]["training"]["category_count"]
+    _draw_box(ax, 8.08, 5.02, 2.85, 1.02, "低资源双语对比重排（离线）", f"{cl_cat_n} 类目双语锚点 · 对称 InfoNCE\n字段核验与选择性拒答", fc="#FFFDF7", ec=SLATE, ls="--", title_size=9.6, sub_size=8.3)
 
     # Gap 1->2 bus (y=6.56)
     ax.plot([6.25, 6.25], [7.03, 6.56], color=NAVY, lw=1.35, zorder=4)
@@ -336,7 +337,7 @@ def make_fig2_retrieval_crosslingual(data: Dict[str, Any]) -> None:
     ax1.spines["right"].set_visible(False)
     ax1.legend(loc="upper left", frameon=True, facecolor="white", edgecolor=BORDER, fontsize=8.4)
 
-    # 右图：440 条跨语言询价三阶段堆叠柱状图（分 Standard / Paraphrase / Overall）
+    # 右图：跨语言询价三阶段堆叠柱状图（分 Standard / Paraphrase / Overall）
     groups = ["单语词面\n基线", "双语对比\n重排", "重排+核验\n选择性拒答"]
     m_keys = ["monolingual_lexical_baseline", "contrastive_reranker", "contrastive_plus_fact_guard"]
     ov = cl["overall"]
@@ -623,7 +624,7 @@ def make_fig5_e2e_and_guard(data: Dict[str, Any]) -> None:
     ax1.spines["right"].set_visible(False)
     ax1.legend(loc="lower right", frameon=True, facecolor="white", edgecolor=BORDER, fontsize=8.3)
 
-    # 右图：L3 守卫 6 类对抗样本实测（每类 3 条）
+    # 右图：L3 守卫六类对抗样本实测（按 JSON 统计）
     g_keys = ["promotion", "unauthorized", "protocol", "fabricated_low", "price_tampering", "control"]
     g_names = ["违禁宣传\n承诺", "越权直操\n承诺", "协议标记\n泄露", "虚构低价\n报价", "原价/到手\n字段篡改", "合规对照\n(应放行)"]
     bg = rg["by_group"]

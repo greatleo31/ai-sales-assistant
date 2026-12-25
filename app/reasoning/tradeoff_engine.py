@@ -83,7 +83,17 @@ def build_sku_caveat(
                 break
 
     if not caveats:
-        caveats.append("各项核心参数在同价位较均衡，下单前请确认自身使用场景与尺码/接口适配")
+        sub_cat = str(sku.get("sub_category") or "")
+        cat_name = str(sku.get("category") or "")
+        sid_str = str(sku.get("sku_id") or "")
+        if cat_name == "beauty" or sid_str.startswith("SKU-BEA-") or sub_cat in (
+            "facial_cream", "sunscreen", "b5_serum", "salicylic_pads", "lip_balm", "toner_lotion",
+        ):
+            caveats.append("各项核心参数在同价位较均衡，下单前请结合自身肤质与成分耐受情况核对")
+        elif cat_name == "apparel" or sid_str.startswith("SKU-APP-"):
+            caveats.append("各项核心参数在同价位较均衡，下单前请核对尺码、版型与穿着场景")
+        else:
+            caveats.append("各项核心参数在同价位较均衡，下单前请确认自身使用场景与尺寸/接口适配")
 
     return "；".join(caveats[:3])
 
@@ -103,6 +113,10 @@ def build_tradeoff_card(
     specs_meta = sub_meta.get("specs") or {}
 
     path_label_map = {
+        "A": "保配置方案",
+        "B": "保预算方案",
+        "path_a": "保配置方案",
+        "path_b": "保预算方案",
         "relax_budget": "保配置方案",
         "relax_spec": "保预算方案",
         "astar_relax": "图谱折中方案",

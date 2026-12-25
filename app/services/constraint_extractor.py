@@ -49,6 +49,11 @@ LOWER_BOUND_PREFIX_RE = re.compile(
 )
 UPPER_BOUND_SUFFIX_RE = re.compile(r"^\s*(?:以内|以下|之内|内|封顶)")
 LOWER_BOUND_SUFFIX_RE = re.compile(r"^\s*(?:以上|起|起步)")
+# 隔离前序“数值+单位+比较后缀”子句（如“20元以内 18寸”），防止前序预算后缀被误当作后续规格的上限前缀
+PREV_QUANTITY_CLAUSE_RE = re.compile(
+    r".*\d+(?:\.\d+)?\s*(?:元|块|人民币|rmb|¥|克|g|kg|千克|斤|寸|英寸|inch|w|瓦|ml|毫升|mah|毫安|天|小时|h|mm|dpi|口|个|%)\s*(?:以内|以下|之内|内|以上|起|起步|封顶|左右)?\s*",
+    re.I,
+)
 
 
 def normalize_query_text(text: str) -> str:
@@ -123,7 +128,7 @@ def valid_token_boundary(norm_q: str, alias_norm: str, start: int, end: int) -> 
 
 def _infer_numeric_op(norm_q: str, start: int, end: int, default_op: str) -> str:
     """根据数值前后的比较词推断算子（<= / >= / ==），未显式声明时采用 spec_registry 默认方向。"""
-    before = norm_q[max(0, start - 10) : start]
+    before = PREV_QUANTITY_CLAUSE_RE.sub("", norm_q[max(0, start - 14) : start])
     after = norm_q[end : min(len(norm_q), end + 6)]
     if UPPER_BOUND_PREFIX_RE.search(before) or UPPER_BOUND_SUFFIX_RE.search(after):
         return "<="

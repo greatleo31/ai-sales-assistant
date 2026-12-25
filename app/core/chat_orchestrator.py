@@ -888,32 +888,63 @@ class ShoppingAgentOrchestrator:
                 not extracted.get("sub_category")
                 and not has_missing_kw_in_current
                 and early_supply.coverage != "ambiguous_explore"
-                and conv_history
+                and (conv_history or last_rec)
             ):
-                user_hist = [m for m in reversed(conv_history) if m.get("role") == "user"]
-                all_hist = user_hist + [m for m in reversed(conv_history) if m.get("role") != "user"]
-                for h_msg in all_hist:
-                    h_text = str(h_msg.get("content") or "").strip()
-                    if not h_text:
-                        continue
-                    h_ext = self.extractor.extract(h_text)
-                    if h_ext.get("sub_category"):
-                        inherited_sub = h_ext["sub_category"]
-                        if inherited_sub in (extracted.get("excluded_sub_categories") or []):
-                            continue
-                        if not _is_compatible_with_kg_scene(inherited_sub):
-                            continue
+                # 优先继承最近一轮真实活跃推荐的类目（兼容前轮由 KG 场景推导出的类目，避免跨回更早话题）
+                if last_rec and last_rec.get("sub_category") and _is_compatible_with_kg_scene(last_rec.get("sub_category")):
+                    inherited_sub = last_rec["sub_category"]
+                    if inherited_sub not in (extracted.get("excluded_sub_categories") or []):
                         extracted["sub_category"] = inherited_sub
                         extracted["matched_sub_categories"] = [inherited_sub]
                         extracted["sub_category_ambiguity"] = "none"
                         effective_rag_query = f"{inherited_sub} {clean_query}"
+                if not extracted.get("sub_category") and conv_history:
+                    user_hist = [m for m in reversed(conv_history) if m.get("role") == "user"]
+                    all_hist = user_hist + [m for m in reversed(conv_history) if m.get("role") != "user"]
+                    for h_msg in all_hist:
+                        h_text = str(h_msg.get("content") or "").strip()
+                        if not h_text:
+                            continue
+                        h_ext = self.extractor.extract(h_text)
+                        if h_ext.get("sub_category"):
+                            inherited_sub = h_ext["sub_category"]
+                            if inherited_sub in (extracted.get("excluded_sub_categories") or []):
+                                continue
+                            if not _is_compatible_with_kg_scene(inherited_sub):
+                                continue
+                            extracted["sub_category"] = inherited_sub
+                            extracted["matched_sub_categories"] = [inherited_sub]
+                            extracted["sub_category_ambiguity"] = "none"
+                            effective_rag_query = f"{inherited_sub} {clean_query}"
 
-                        # 继承历史对话中的软约束偏好（不强锁上一轮已冲突的硬规格，使放宽预算后能正常筛出同品类候选）
-                        if h_msg.get("role") == "user":
-                            for sc in h_ext.get("soft_constraints") or []:
-                                if sc not in (extracted.get("soft_constraints") or []):
-                                    extracted.setdefault("soft_constraints", []).append(sc)
-                        break
+                            # 继承历史对话中的软约束偏好（不强锁上一轮已冲突的硬规格，使放宽预算后能正常筛出同品类候选）
+                            if h_msg.get("role") == "user":
+                                for sc in h_ext.get("soft_constraints") or []:
+                                    if sc not in (extracted.get("soft_constraints") or []):
+                                        extracted.setdefault("soft_constraints", []).append(sc)
+                            break
+                        # 若较新的一轮用户提问虽未显式写类目词但命中了领域知识图谱场景，以此场景作为话题边界，
+                        # 禁止穿透该轮去继承更早轮次的无关类目（如从刷酸穿透回第 1 轮电脑包）
+                        if enable_kg_reasoning and h_msg.get("role") == "user":
+                            try:
+                                _h_kg = self.rag_engine._get_kg()
+                                _h_scenes = _h_kg.extract_scene_hits(h_text, sub_category=None)
+                                _h_imp: List[str] = []
+                                for _hsid in _h_scenes:
+                                    for _hm in (_h_kg.scene_axioms.get(_hsid) or {}).get("mechanisms") or ():
+                                        for _hsc in _hm.get("implies_sub_categories") or ():
+                                            if _hsc not in _h_imp:
+                                                _h_imp.append(_hsc)
+                                if _h_imp:
+                                    compat_imp = [sc for sc in _h_imp if _is_compatible_with_kg_scene(sc) and sc not in (extracted.get("excluded_sub_categories") or [])]
+                                    if compat_imp:
+                                        extracted["sub_category"] = compat_imp[0]
+                                        extracted["matched_sub_categories"] = compat_imp
+                                        extracted["sub_category_ambiguity"] = "none" if len(compat_imp) == 1 else "multi_sub_category"
+                                        effective_rag_query = f"{compat_imp[0]} {clean_query}"
+                                    break
+                            except Exception:
+                                pass
 
         # 若历史继承注入了 sub_category 或命中单品锁定，复核一次供给门禁
         supply_decision = self.supply_gate.evaluate(
@@ -1187,7 +1218,21 @@ class ShoppingAgentOrchestrator:
         )
 
         product_cards_list = rag_result["product_cards"] if rag_result else []
+        # 当多子类目 KG 场景推导产出了一致或明确的候选卡片类目时，回填有效活动子类目供账本与 Trace 使用
+        if not sub_category and product_cards_list:
+            card_subs = [c.get("sub_category") for c in product_cards_list if c.get("sub_category")]
+            if card_subs:
+                sub_category = card_subs[0]
+
         ledger_constraints = dict(extracted)
+        if sub_category:
+            ledger_constraints["sub_category"] = sub_category
+        if is_scene_category_shift or (
+            current_ledger is not None
+            and current_ledger.locked_sub_category
+            and not _is_compatible_with_kg_scene(current_ledger.locked_sub_category)
+        ):
+            ledger_constraints["_force_category_reset"] = True
         if ledger_constraints.get("max_price") is not None and "budget_max" not in ledger_constraints:
             ledger_constraints["budget_max"] = ledger_constraints["max_price"]
         if isinstance(ledger_constraints.get("excluded_specs"), dict):
@@ -1323,7 +1368,7 @@ class ShoppingAgentOrchestrator:
             _SESSION_RECOMMENDED_CACHE[session_id] = {
                 "recommended_skus": [c["sku_id"] for c in rag_result["product_cards"] if c.get("sku_id")],
                 "product_cards": rag_result["product_cards"],
-                "sub_category": extracted.get("sub_category"),
+                "sub_category": sub_category or extracted.get("sub_category"),
                 "primary_intent": primary_intent,
                 "user_query": clean_query,
             }

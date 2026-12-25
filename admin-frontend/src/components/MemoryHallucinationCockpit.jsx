@@ -168,16 +168,16 @@ export default function MemoryHallucinationCockpit({
               <div
                 key={aud.audit_id}
                 className="oa-list-row"
-                style={{ gridTemplateColumns: '128px minmax(110px, 1fr) minmax(175px, 1.1fr) auto 148px', gap: '14px' }}
+                style={{ gridTemplateColumns: '116px minmax(96px, 0.9fr) minmax(170px, 1.35fr) 108px 142px', gap: '12px' }}
               >
-                <span style={{ fontFamily: 'var(--font-mono)', fontSize: '12px', fontWeight: 700 }}>{aud.audit_id}</span>
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                <span style={{ fontFamily: 'var(--font-mono)', fontSize: '12px', fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>{aud.audit_id}</span>
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>
                   会话: <code title={aud.session_id}>{aud.session_id}</code>
                 </span>
-                <span style={{ whiteSpace: 'nowrap' }}>
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }} title={aud.gateway_node || 'local'}>
                   网关节点: <code>{aud.gateway_node || 'local'}</code>
                 </span>
-                <span>
+                <span style={{ whiteSpace: 'nowrap' }}>
                   <span className={`oa-status-tag ${aud.passed ? 'green' : 'amber'}`}>
                     {aud.passed ? '零幻觉通过' : `自愈(${aud.patch_action || 'replace'})`}
                   </span>

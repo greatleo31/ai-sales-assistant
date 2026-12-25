@@ -403,11 +403,19 @@ export const SUB_CATEGORY_ZH_MAP = {
   toner_lotion: '修护舒缓爽肤水',
 };
 
+function getRelaxationTabLabel(prod, idx) {
+  const rp = String(prod?.relaxation_path || '').trim().toLowerCase();
+  if (rp === 'a' || rp === 'path_a' || rp === 'relax_budget') return '保配置';
+  if (rp === 'b' || rp === 'path_b' || rp === 'relax_spec') return '保预算';
+  if (rp === 'astar_relax') return '图谱折中';
+  return idx === 0 ? '折中首选' : `折中备选 ${idx}`;
+}
+
 /**
- * 双路径冲突松弛浅灰块 + 流内预算滑块
+ * 双路径冲突松弛浅灰块 + 流内预算滑块（按真实 relaxation_path 枚举贴标，绝不按位置错标）
  */
 export function RelaxationGenUICard({ products, maxBudget, subCategory, onSendPrompt }) {
-  const [activeTab, setActiveTab] = useState('path_a');
+  const [activeIdx, setActiveIdx] = useState(0);
   const initialBudget = Number(maxBudget) > 0 ? Number(maxBudget) : 150;
   const [sliderBudget, setSliderBudget] = useState(initialBudget);
 
@@ -418,34 +426,29 @@ export function RelaxationGenUICard({ products, maxBudget, subCategory, onSendPr
   }, [maxBudget]);
 
   if (!products || products.length < 2) return null;
-  const pathA = products[0];
-  const pathB = products[1];
-  const current = activeTab === 'path_a' ? pathA : pathB;
-  const rawSub = subCategory || current.sub_category || pathA.sub_category || '';
+  const tabProds = products.slice(0, 2);
+  const safeIdx = activeIdx < tabProds.length ? activeIdx : 0;
+  const current = tabProds[safeIdx];
+  const rawSub = subCategory || current.sub_category || tabProds[0].sub_category || '';
   const targetSubCat = SUB_CATEGORY_ZH_MAP[rawSub] || rawSub || '款式';
-  const sliderMax = Math.max(
-    600,
-    Math.ceil((Math.max(Number(pathA?.final_price || 0), initialBudget) * 1.3) / 50) * 50
-  );
-  const sliderMin = Math.min(20, Math.max(10, Math.floor(Number(pathB?.final_price || 30) * 0.6)));
+  const maxProdPrice = Math.max(...tabProds.map((p) => Number(p?.final_price || 0)), initialBudget);
+  const minProdPrice = Math.min(...tabProds.map((p) => Number(p?.final_price || 30)));
+  const sliderMax = Math.max(600, Math.ceil((maxProdPrice * 1.3) / 50) * 50);
+  const sliderMin = Math.min(20, Math.max(10, Math.floor(minProdPrice * 0.6)));
 
   return (
     <div className="hg-inbubble-section">
       <div className="hg-path-tabs">
-        <button
-          type="button"
-          className={`hg-path-tab ${activeTab === 'path_a' ? 'active' : ''}`}
-          onClick={() => setActiveTab('path_a')}
-        >
-          保配置 (¥{safeFormatPrice(pathA.final_price)})
-        </button>
-        <button
-          type="button"
-          className={`hg-path-tab ${activeTab === 'path_b' ? 'active' : ''}`}
-          onClick={() => setActiveTab('path_b')}
-        >
-          保预算 (¥{safeFormatPrice(pathB.final_price)})
-        </button>
+        {tabProds.map((prod, idx) => (
+          <button
+            key={prod.sku_id || idx}
+            type="button"
+            className={`hg-path-tab ${safeIdx === idx ? 'active' : ''}`}
+            onClick={() => setActiveIdx(idx)}
+          >
+            {getRelaxationTabLabel(prod, idx)} (¥{safeFormatPrice(prod.final_price)})
+          </button>
+        ))}
       </div>
 
       <div className="hg-prod-item">
