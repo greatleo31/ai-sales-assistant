@@ -262,6 +262,62 @@ class ReportTests(unittest.TestCase):
             if max_p is not None:
                 self.assertLessEqual(float(res["relaxation"]["path_b"]["final_price"]), float(max_p))
 
+    def test_single_path_astar_supplement_synthesizer_boundary(self):
+        from app.core.synthesizer import synthesize_deterministic_response
+        from app.services.multimodal_rag import MultimodalRAGEngine
+        rag = MultimodalRAGEngine()
+        q = "帮我找个 20 元以内的 18 寸防震游戏本电脑包"
+        res = rag.search(q, allow_remote_embedding=False)
+        self.assertEqual(res["constraint_status"], "relaxed")
+        self.assertIsNone(res["relaxation"]["path_a"])
+        self.assertIsNotNone(res["relaxation"]["path_b"])
+        self.assertNotIn("两条最优方案", res["relaxation_reason"])
+        txt = synthesize_deterministic_response(
+            user_query=q,
+            jev_decision={"primary_intent": "product_recommend", "confidence_tier": "high"},
+            emotion_signal={"emotion_type": "neutral"},
+            rag_result=res,
+            order_result=None,
+            aftersales_result=None,
+        )
+        self.assertNotIn("两条最优方案", txt)
+        self.assertNotIn("放宽至 ¥18.9 以上", txt)
+        self.assertIn("方案 B（保预算·微调规格）", txt)
+        self.assertIn("折中备选方案", txt)
+
+    def test_kg_scene_query_overrides_stale_session_subcategory(self):
+        import asyncio
+        from app.core.chat_orchestrator import ShoppingAgentOrchestrator
+        orch = ShoppingAgentOrchestrator()
+        conv = [
+            {"role": "user", "content": "帮我找个 20 元以内的 17 寸防震游戏本电脑包"},
+            {"role": "assistant", "content": "已为您推荐酷态科 17.3寸电脑包 [[SKU:SKU-3C-008]] 与毕亚兹 15.6寸电脑包 [[SKU:SKU-3C-009]]。"},
+        ]
+
+        async def _collect():
+            events = []
+            async for ev in orch.stream_chat(
+                query="刷酸翻车脸颊泛红刺痛，想修护皮肤屏障，预算100元以内",
+                session_id="test-scene-shift-session",
+                user_id="test-user",
+                history=conv,
+                allow_remote_llm=False,
+                allow_remote_embedding=False,
+                retrieval_mode="hybrid_rerank",
+                enable_long_term_memory=False,
+                enable_kg_reasoning=True,
+            ):
+                events.append(ev)
+            return events
+
+        raw = "\n".join(asyncio.run(_collect()))
+        self.assertIn('"sub_category": "facial_cream"', raw)
+        self.assertIn("角质屏障受损", raw)
+        self.assertRegex(raw, r"SKU-BEA-00[456]")
+        self.assertNotIn("laptop_bag", raw)
+        self.assertNotIn("SKU-3C-008", raw)
+        self.assertNotIn("SKU-3C-009", raw)
+
 
 if __name__ == "__main__":
     unittest.main()

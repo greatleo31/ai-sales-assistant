@@ -701,6 +701,39 @@ class ShoppingAgentOrchestrator:
             and last_rec.get("sub_category") in extracted.get("excluded_sub_categories")
         )
 
+        # 若当前句未显式点名品类但命中了领域知识图谱场景（如“刷酸翻车修护皮肤屏障”），
+        # 先解析场景蕴含与排除的子类目，避免上一轮无关类目（如 laptop_bag）覆写本轮场景推导
+        kg_scene_implied_subs: List[str] = []
+        kg_scene_excluded_subs: List[str] = []
+        if enable_kg_reasoning and not extracted.get("sub_category"):
+            try:
+                _kg = self.rag_engine._get_kg()
+                _cur_scenes = _kg.extract_scene_hits(
+                    clean_query,
+                    sub_category=None,
+                    matched_sub_categories=extracted.get("matched_sub_categories") or None,
+                )
+                for _sid in _cur_scenes:
+                    _ax = _kg.scene_axioms.get(_sid) or {}
+                    for _mech in _ax.get("mechanisms") or ():
+                        for _sc in _mech.get("implies_sub_categories") or ():
+                            if _sc not in kg_scene_implied_subs:
+                                kg_scene_implied_subs.append(_sc)
+                        for _esc in _mech.get("excluded_sub_categories") or ():
+                            if _esc not in kg_scene_excluded_subs:
+                                kg_scene_excluded_subs.append(_esc)
+            except Exception:
+                pass
+
+        def _is_compatible_with_kg_scene(candidate_sub: Optional[str]) -> bool:
+            if not candidate_sub:
+                return False
+            if candidate_sub in kg_scene_excluded_subs:
+                return False
+            if kg_scene_implied_subs and candidate_sub not in kg_scene_implied_subs:
+                return False
+            return True
+
         effective_rag_query = clean_query
 
         # 检查是否为元对话纠错（如“怎么和上一轮不一样”、“卡片呢”）
@@ -716,7 +749,13 @@ class ShoppingAgentOrchestrator:
         hit_colors = [co for co in COMMON_COLOR_VOCAB if co in clean_query]
         is_relax_query, _ = CandidateLockManager.is_relaxation_query(clean_query)
 
-        if is_short_query and (hit_scenes or hit_colors or is_relax_query) and last_rec and last_rec.get("sub_category"):
+        if (
+            is_short_query
+            and (hit_scenes or hit_colors or is_relax_query)
+            and last_rec
+            and last_rec.get("sub_category")
+            and _is_compatible_with_kg_scene(last_rec.get("sub_category"))
+        ):
             if not extracted.get("sub_category"):
                 extracted["sub_category"] = last_rec["sub_category"]
                 extracted["matched_sub_categories"] = [last_rec["sub_category"]]
@@ -745,12 +784,17 @@ class ShoppingAgentOrchestrator:
             if matched_single_sku_id:
                 break
 
-        # 检查跨轮品类跃迁跳转 (Category Shift Guard)
+        # 检查跨轮品类跃迁跳转 (Category Shift Guard，含领域知识图谱隐式场景跃迁)
         curr_sub = extracted.get("sub_category")
         prev_sub = last_rec.get("sub_category") if last_rec else None
-        is_category_shift = bool(curr_sub and prev_sub and curr_sub != prev_sub)
+        is_scene_category_shift = bool(
+            prev_sub
+            and not curr_sub
+            and not _is_compatible_with_kg_scene(prev_sub)
+        )
+        is_category_shift = bool((curr_sub and prev_sub and curr_sub != prev_sub) or is_scene_category_shift)
         if is_category_shift:
-            # 用户主动切换品类，前序推荐快照主动失效，杜绝旧品类 SKU 参与本轮代词锁定或集合锁定
+            # 用户主动切换品类或命中跨品类图谱场景，前序推荐快照主动失效，杜绝旧品类 SKU 污染本轮
             last_rec = None
 
         # 检查是否满足代词追问或比价追问（若当前句明确指向未上架新品类，不触发旧品锁定）
@@ -856,6 +900,8 @@ class ShoppingAgentOrchestrator:
                     if h_ext.get("sub_category"):
                         inherited_sub = h_ext["sub_category"]
                         if inherited_sub in (extracted.get("excluded_sub_categories") or []):
+                            continue
+                        if not _is_compatible_with_kg_scene(inherited_sub):
                             continue
                         extracted["sub_category"] = inherited_sub
                         extracted["matched_sub_categories"] = [inherited_sub]

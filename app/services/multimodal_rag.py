@@ -371,7 +371,13 @@ def relax_constraints_safely(
         fb = [{"path": "fallback", "type": "fallback", "sku_id": s.get("sku_id"), "sku": s, "badge": f"同品类({sub_label})热销替代", "price_explain_card": build_price_explain_card(s)} for s in (locked or (fallback_top_skus or []))[:2]]
         return {"status": "relaxed", "sub_category": sub_cat, "reason": f"当前在【{sub_label}】中暂未找到同时满足（{cdesc}）的商品，为您推荐相近款式：", "path_a": None, "path_b": None, "options": fb, "pills": ["放宽预算重新筛选", "调整规格要求看看", "转人工导购咨询"]}
     pills.append(f"还有其他{sub_label}推荐吗？")
-    return {"status": "relaxed", "sub_category": sub_cat, "reason": f"在【{sub_label}】下未找到同时满足（{cdesc}）的商品，已为您诊断生成『路径A：保规格微调预算』与『路径B：保预算微调规格』两条最优方案：", "path_a": pa_info, "path_b": pb_info, "options": options, "pills": pills[:3]}
+    if pa_info and pb_info:
+        reason = f"在【{sub_label}】下未找到同时满足（{cdesc}）的商品，已为您诊断生成『路径A：保规格微调预算』与『路径B：保预算微调规格』两条最优方案："
+    elif pa_info:
+        reason = f"在【{sub_label}】下未找到同时满足（{cdesc}）的商品，当前目录下暂无预算内折中款，已为您筛选『路径A：保规格微调预算』方案："
+    else:
+        reason = f"在【{sub_label}】下未找到同时满足（{cdesc}）的商品，当前目录下暂无满足全部极限规格的商品，已为您筛选『路径B：保预算微调规格』方案："
+    return {"status": "relaxed", "sub_category": sub_cat, "reason": reason, "path_a": pa_info, "path_b": pb_info, "options": options, "pills": pills[:3]}
 
 
 # ==============================================================================
@@ -1060,13 +1066,21 @@ class MultimodalRAGEngine:
                         rel["reason"] = f"在【{self._get_sub_label(sub_cat)}】中暂未找到同时满足全部规格上限的现货，已通过知识图谱多维参数贴合度计算为您排出最接近的折中款式："
                     elif len(opts) == 1:
                         seen = {o.get("sku_id") for o in opts}
+                        added_astar = False
                         for a in ameta["ordered_skus"]:
                             if a["sku_id"] not in seen:
                                 opts.append({"path": "astar_relax", "type": "astar_relaxation", "sku_id": a["sku_id"], "sku": a, "badge": "A* 图谱次优折中款", "price_explain_card": build_price_explain_card(a)})
                                 seen.add(a["sku_id"])
+                                added_astar = True
                             if len(opts) >= 2:
                                 break
                         rel["options"] = opts
+                        if added_astar:
+                            has_a, has_b = rel.get("path_a") is not None, rel.get("path_b") is not None
+                            if has_b and not has_a:
+                                rel["reason"] = f"在【{self._get_sub_label(sub_cat)}】下未找到同时满足全部极限规格的商品，已为您筛选『路径B：保预算微调规格』方案，并由知识图谱 A* 补齐最接近的折中备选："
+                            elif has_a and not has_b:
+                                rel["reason"] = f"在【{self._get_sub_label(sub_cat)}】下未找到预算内折中款，已为您筛选『路径A：保规格微调预算』方案，并由知识图谱 A* 补齐最接近的折中备选："
 
             valid_opts = [o for o in rel.get("options", ()) if isinstance(o.get("sku"), dict)]
             rel_skus, cards, pe = [o["sku"] for o in valid_opts], [self._make_card(o["sku"], o.get("badge", "折中推荐"), o.get("path")) for o in valid_opts], [o["price_explain_card"] for o in valid_opts if o.get("price_explain_card")]

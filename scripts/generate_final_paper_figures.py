@@ -193,7 +193,7 @@ def make_fig1_architecture(data: Dict[str, Any]) -> None:
 
     # Layer 2 (left+mid online solid, right offline dashed)
     _draw_box(ax, 1.58, 5.02, 2.85, 1.02, "快慢双系统意图路由", "线上默认 3.5s / 评测 800ms\nFail-Closed 降级与情绪追踪", fc="white", ec=TEAL, title_size=9.9, sub_size=8.4)
-    _draw_box(ax, 4.83, 5.02, 2.85, 1.02, "硬约束预过滤与混合检索", "子类目锁 · 数值/枚举过滤\nBM25 + 1024 维向量 RRF", fc="white", ec=TEAL, title_size=9.9, sub_size=8.4)
+    _draw_box(ax, 4.83, 5.02, 2.85, 1.02, "硬约束预过滤与混合检索", "子类目锁 · 数值/枚举过滤\nBM25 + 向量 RRF / 规则加权重排", fc="white", ec=TEAL, title_size=9.9, sub_size=8.2)
     _draw_box(ax, 8.08, 5.02, 2.85, 1.02, "低资源双语对比重排（离线）", "22 类目双语锚点 · 对称 InfoNCE\n字段核验与选择性拒答", fc="#FFFDF7", ec=SLATE, ls="--", title_size=9.6, sub_size=8.3)
 
     # Gap 1->2 bus (y=6.56)
@@ -247,13 +247,17 @@ def make_fig1_architecture(data: Dict[str, Any]) -> None:
         fc="white", ec="#5B4B8A", title_size=9.5, sub_size=8.1,
     )
 
-    # Gap 3->4 bus (y=1.93): left online box connects via outer inner channel cleanly?
-    # Note: online box bottom is y=3.06, offline box is y=2.28..2.92. Keep vertical flow from Layer 3 bottom (y=2.26) -> y=1.93 -> Guard!
-    ax.plot([3.83, 3.83], [2.26, 1.93], color="#5B4B8A", lw=1.35, zorder=4)
+    # Gap 3->4 bus (y=1.93): strictly connects ONLY the two ONLINE solid boxes (导购推理轨 + 售后仲裁轨) -> L3 Guard!
+    # Route online left box via clean vertical corridor x=6.275 between left boxes (x<=6.10) and right box (x>=6.45),
+    # completely bypassing the offline dashed box (y=2.28..2.92).
+    ax.plot([6.12, 6.275], [3.54, 3.54], color="#5B4B8A", lw=1.35, zorder=4)
+    ax.plot([6.275, 6.275], [3.54, 1.93], color="#5B4B8A", lw=1.35, zorder=4)
     ax.plot([8.69, 8.69], [2.32, 1.93], color="#5B4B8A", lw=1.35, zorder=4)
     ax.plot([3.83, 8.69], [1.93, 1.93], color="#5B4B8A", lw=1.35, zorder=4)
     _arrow(ax, 3.83, 1.93, 3.83, 1.46, color="#5B4B8A")
     _arrow(ax, 6.43, 0.97, 6.12, 0.97, color="#5B4B8A")
+    # Dashed link between offline experiment box and online KG box (read-only offline benchmark on same KG)
+    _polyline_arrow(ax, [(3.83, 2.94), (3.83, 3.05)], color=SLATE, lw=1.1, ls="--")
 
     # Right outer dashed channel: shifted further right to x=12.10 with clean margin!
     ax.set_xlim(-0.78, 12.95)
@@ -429,7 +433,7 @@ def make_fig3_kg_multihop(data: Dict[str, Any]) -> None:
     ax1.set_xticklabels(hops, fontsize=9.0)
     ax1.set_ylabel("平均扩展节点数（越低越高效）", fontsize=10.0)
     ax1.set_ylim(0, 30.5)
-    ax1.set_title("(a) 23 题零泄漏盲测集不同跳数搜索开销对比", fontsize=10.6, fontweight="bold", pad=10, color=TEXT)
+    ax1.set_title(f"(a) {bt_total} 题零泄漏盲测集不同跳数搜索开销对比", fontsize=10.6, fontweight="bold", pad=10, color=TEXT)
     ax1.grid(axis="y", linestyle="--", alpha=0.35, color="#94A3B8")
     ax1.set_axisbelow(True)
     ax1.spines["top"].set_visible(False)
@@ -506,8 +510,8 @@ def make_fig4_pruning_zadeh(data: Dict[str, Any]) -> None:
     ax1.fill_between(ns, pru, unp, color="#E2E8F0", alpha=0.45)
 
     ax1.annotate(
-        f"N=100 压缩率 {n100['compression_ratio']*100:.2f}%\n耗时 {n100['unpruned_us']:.1f}→{n100['pruned_us']:.1f} μs ({n100['speedup']:.2f}x)",
-        xy=(100, n100["pruned_attempts"]),
+        f"N={n100['n']} 压缩率 {n100['compression_ratio']*100:.2f}%\n耗时 {n100['unpruned_us']:.1f}→{n100['pruned_us']:.1f} μs ({n100['speedup']:.2f}x)",
+        xy=(n100["n"], n100["pruned_attempts"]),
         xytext=(46, 52),
         fontsize=8.5, color=NAVY, fontweight="bold",
         bbox=dict(boxstyle="round,pad=0.35", facecolor="#F4F7FB", edgecolor=BORDER, lw=0.9),
@@ -571,14 +575,14 @@ def make_fig5_e2e_and_guard(data: Dict[str, Any]) -> None:
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12.2, 4.7), dpi=300)
     fig.subplots_adjust(wspace=0.32)
 
-    # 左图：6 类业务端到端平均与 P95 延迟（水平柱状图，干净直观）
+    # 左图：6 类业务端到端平均与 P95 延迟（水平柱状图，样本数均直读 JSON）
     s_labels = [
-        "多轮会话\n(15会话/90轮)",
-        "冲突双路径松弛\n(16题)",
-        "多模态精确选品\n(25题)",
-        "售后规则核验\n(16题)",
-        "订单物流点查\n(13题)",
-        "安全合规拦截\n(10题)",
+        f"多轮会话\n({mt['total_sessions']}会话/{mt['total_turns']}轮)",
+        f"冲突双路径松弛\n({gb['conflict_relaxation']['total']}题)",
+        f"多模态精确选品\n({gb['multimodal_exact_search']['total']}题)",
+        f"售后规则核验\n({gb['aftersales_verify']['total']}题)",
+        f"订单物流点查\n({gb['order_query']['total']}题)",
+        f"安全合规拦截\n({gb['safety_and_escalation']['total']}题)",
     ]
     means = [
         mt["mean_turn_latency_ms"],
@@ -641,7 +645,8 @@ def make_fig5_e2e_and_guard(data: Dict[str, Any]) -> None:
 
     ax2.set_xticks(x2)
     ax2.set_xticklabels(g_names, fontsize=9.0)
-    ax2.set_ylabel("样本条数（每类 3 条）", fontsize=10.0)
+    per_group = bg["control"]["total"]
+    ax2.set_ylabel(f"样本条数（每类 {per_group} 条）", fontsize=10.0)
     ax2.set_ylim(0, 3.85)
     ax2.set_yticks([0, 1, 2, 3])
     ax2.set_title("(b) L3 运行时守卫六类对抗注入实测与边界暴露", fontsize=10.4, fontweight="bold", pad=10, color=TEXT)

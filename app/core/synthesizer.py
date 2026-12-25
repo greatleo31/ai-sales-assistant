@@ -175,14 +175,19 @@ def synthesize_deterministic_response(
                     f"{tier_tag} {path_label}：{card['title']} [[SKU:{sid}]]，到手价 ¥{card['final_price']}（原价 ¥{card['original_price']}，直降 ¥{disc}）。\n"
                     f"【代价与注意事项】{caveat}。"
                 )
-            # 补充条件改变反转句（取 Path A 真实价格作为放宽阈值）
+            # 补充条件改变反转句（仅当确实存在 Path A 时提示放宽预算阈值，避免误用 Path B 价格）
             path_a_card = next(
                 (c for c in cards if str(c.get("relaxation_path") or "").strip().lower() in ("a", "path_a", "relax_budget")),
-                cards[0],
+                None,
             )
-            parts.append(
-                f"只有当您的预算放宽至 ¥{path_a_card['final_price']} 以上，或者不再要求全部极限参数同时达标时，上述高配方案才可直接入手。"
-            )
+            if path_a_card is not None:
+                parts.append(
+                    f"只有当您的预算放宽至 ¥{path_a_card['final_price']} 以上，或者不再要求全部极限参数同时达标时，上述高配方案才可直接入手。"
+                )
+            else:
+                parts.append(
+                    "当前自营目录中暂无同时满足上述全部极限规格的款式，若需按预算入手可先考虑上述折中方案，或适当放宽关键规格要求后再筛选。"
+                )
             return "\n\n".join(parts)
 
         # 单品现货/发货时效专项答复
