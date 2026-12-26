@@ -524,10 +524,10 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
 .eval-replay { margin: 6px 0 12px; overflow-wrap: anywhere; }
 .eval-replay pre { max-height: 185px; margin-top: 6px; }
 .eval-pagination { justify-content: flex-end; padding-top: 10px; }
-.paper-matrix { grid-auto-rows: minmax(clamp(290px, calc(50vh - 101px), 380px), auto); }
-.paper-card { display: flex; flex-direction: column; gap: 8px; justify-content: space-between; }
+.paper-matrix { grid-auto-rows: minmax(clamp(264px, calc(50vh - 96px), 356px), auto); }
+.paper-card { display: flex; flex-direction: column; gap: 6px; justify-content: space-between; }
 .paper-card .oa-panel-header { margin-bottom: 0; }
-.paper-card .oa-table th, .paper-card .oa-table td { height: clamp(24px, 3.1vh, 31px); padding: 0 8px; }
+.paper-card .oa-table th, .paper-card .oa-table td { height: clamp(23px, 2.9vh, 29px); padding: 0 8px; }
 .paper-table thead th { position: static; }
 .paper-table tbody th { font-weight: 500; color: var(--ink-secondary); }
 .paper-strip, .paper-conflict, .paper-guard {

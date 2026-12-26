@@ -11,16 +11,16 @@ export function sanitizeCustomerStreamText(rawText, isStreaming = false) {
   if (!rawText) return '';
   let text = String(rawText);
 
-  // 1. 剥离内部协议标记与 SKU 出场定序锚点（支持流式未闭合前缀贪婪剥离）
+  // 1. 剥离内部协议标记与 SKU 出场定序锚点（支持流式未闭合前缀贪婪剥离，严禁跨行吞文）
   if (isStreaming) {
     text = text.replace(/<\|FunctionCallBegin\|>[\s\S]*?(?:<\|FunctionCallEnd\|>|$)/g, '');
     text = text.replace(/<\|[A-Za-z0-9_]*$/g, '');
-    text = text.replace(/\s*\[\[SKU:[^\]]*$/g, '');
+    text = text.replace(/\s*\[\[(?:S(?:K(?:U(?::[^\n\]]*\]?)?)?)?)?$/g, '');
   } else {
     text = text.replace(/<\|FunctionCallBegin\|>[\s\S]*?<\|FunctionCallEnd\|>/g, '');
   }
   text = text.replace(/<\|[A-Za-z0-9_]+?\|>/g, '');
-  text = text.replace(/\s*\[\[SKU:[^\]]+\]\]/g, '');
+  text = text.replace(/\s*\[\[SKU:[^\n\]]+\]{1,2}/g, '');
 
   // 2. HTML 换行与块级标签 -> 自然换行，其余 HTML 标签安全剥离
   text = text.replace(/<\s*br\s*\/?\s*>/gi, '\n');

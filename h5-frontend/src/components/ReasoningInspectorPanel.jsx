@@ -98,10 +98,12 @@ export default function ReasoningInspectorPanel({
     }
   }, [assistantTurns.length]);
 
-  const activeTurn =
+  const activeIdx =
     selectedIdx >= 0 && selectedIdx < assistantTurns.length
-      ? assistantTurns[selectedIdx]
-      : assistantTurns[assistantTurns.length - 1] || null;
+      ? selectedIdx
+      : assistantTurns.length - 1;
+  const activeTurn = activeIdx >= 0 ? assistantTurns[activeIdx] : null;
+  const activeIsStreaming = Boolean(isStreaming && activeTurn && activeIdx === assistantTurns.length - 1);
 
   const meta = activeTurn?.decisionMeta || null;
   const cards = activeTurn?.uiCards || {};
@@ -109,26 +111,69 @@ export default function ReasoningInspectorPanel({
   const ledger = meta?.decision_ledger || sessionLedger || null;
 
   const extracted = meta?.extracted_constraints || {};
-  const subCat = extracted.sub_category || ledger?.locked_sub_category || null;
-  const subCatLabel = subCat ? SUB_CAT_ZH[subCat] || subCat : '自动识别';
+  const kgCard = cards.kg_reasoning_card || null;
+  const tradeoffCard = cards.tradeoff_card || null;
+  const prodCards = Array.isArray(cards.product_cards) ? cards.product_cards.filter(Boolean) : [];
+  const aftersalesCard = cards.aftersales_card || null;
+  const arbitration = cards.arbitration_card || aftersalesCard?.arbitration || null;
+  const isOrderFlow =
+    Boolean(arbitration || aftersalesCard) ||
+    meta?.primary_intent === 'aftersales_qa' ||
+    meta?.primary_intent === 'order_query';
+  const subCat = isOrderFlow ? null : extracted.sub_category || ledger?.locked_sub_category || null;
+  const subCatLabel = isOrderFlow
+    ? aftersalesCard?.order_id || '售后订单核验'
+    : subCat
+      ? SUB_CAT_ZH[subCat] || subCat
+      : '自动识别';
   const cStatus = meta?.constraint_status || 'none';
   const cMeta = CONSTRAINT_ZH[cStatus] || CONSTRAINT_ZH.none;
 
-  const kgCard = cards.kg_reasoning_card || null;
-  const tradeoffCard = cards.tradeoff_card || null;
-  const prodCards = Array.isArray(cards.product_cards) ? cards.product_cards : [];
-  const aftersalesCard = cards.aftersales_card || null;
-  const arbitration = cards.arbitration_card || aftersalesCard?.arbitration || null;
   const respDist = arbitration?.responsibility_distribution || null;
   const proofTree = arbitration?.proof_tree || null;
-  const proofSteps = proofTree?.steps || [];
+  const proofSteps = Array.isArray(proofTree?.steps) ? proofTree.steps.filter(Boolean) : [];
   const respPct = useMemo(() => {
-    if (!respDist) return null;
-    const s = Math.round(Number(respDist.seller_fault || 0) * 1000) / 10;
-    const l = Math.round(Number(respDist.logistics_fault || 0) * 1000) / 10;
-    const b = Math.max(0, Math.round((100 - s - l) * 10) / 10);
-    return { s, l, b };
+    if (!respDist || typeof respDist !== 'object') return null;
+    const keys = ['seller_fault', 'logistics_fault', 'buyer_fault'];
+    const hasFinite = keys.some((k) => respDist[k] != null && Number.isFinite(Number(respDist[k])));
+    if (!hasFinite) return null;
+    const rawS = Math.max(0, Number(respDist.seller_fault) || 0);
+    const rawL = Math.max(0, Number(respDist.logistics_fault) || 0);
+    const rawB = Math.max(0, Number(respDist.buyer_fault) || 0);
+    const rawSum = rawS + rawL + rawB;
+    if (rawSum <= 1e-6) return null;
+    return {
+      sLabel: (rawS * 100).toFixed(1),
+      lLabel: (rawL * 100).toFixed(1),
+      bLabel: (rawB * 100).toFixed(1),
+      sBar: (rawS / rawSum) * 100,
+      lBar: (rawL / rawSum) * 100,
+      bBar: (rawB / rawSum) * 100,
+    };
   }, [respDist]);
+
+  const l3GuardView = useMemo(() => {
+    if (!activeTurn) return { label: '--', cls: '' };
+    if (activeTurn.isError) return { label: '请求未完成', cls: 'amber' };
+    if (activeTurn.isPreset || activeTurn.presetType) return { label: '引导话术（免校验）', cls: '' };
+    if (activeIsStreaming) return { label: '流式校验中…', cls: '' };
+    if (activeTurn.groundingPatched) return { label: '补丁自愈完成', cls: 'amber' };
+    if (tel) return { label: '零幻觉一次直通', cls: 'green' };
+    return { label: '未上报校验结果', cls: '' };
+  }, [activeTurn, activeIsStreaming, tel]);
+
+  const hardConstraints = Array.isArray(extracted.hard_constraints)
+    ? extracted.hard_constraints.filter(Boolean)
+    : [];
+  const kgReasoningSteps = Array.isArray(kgCard?.reasoning_steps)
+    ? kgCard.reasoning_steps.filter(Boolean)
+    : [];
+  const evaluatedSkus = Array.isArray(ledger?.evaluated_skus)
+    ? ledger.evaluated_skus.filter(Boolean)
+    : [];
+  const archivedSkus = Array.isArray(ledger?.archived_skus)
+    ? ledger.archived_skus.filter(Boolean)
+    : [];
 
   const excludedEntries = Object.entries(extracted.excluded_specs || {}).flatMap(([k, vals]) =>
     (Array.isArray(vals) ? vals : [vals]).map((v) => `${k} ≠ ${v}`)
@@ -259,9 +304,9 @@ export default function ReasoningInspectorPanel({
                   </span>
                 </div>
               </div>
-              {((extracted.hard_constraints || []).length > 0 || excludedEntries.length > 0) && (
+              {(hardConstraints.length > 0 || excludedEntries.length > 0) && (
                 <div className="hg-insp-chip-row">
-                  {(extracted.hard_constraints || []).map((c, i) => (
+                  {hardConstraints.map((c, i) => (
                     <span key={`hc-${i}`} className="hg-insp-chip blue">
                       {formatConstraintTag(c)}
                     </span>
@@ -311,13 +356,13 @@ export default function ReasoningInspectorPanel({
                     <div className="hg-insp-ds-head">
                       <span>Murphy 修正三方归因分布</span>
                       <span className="num">
-                        商家 {respPct.s.toFixed(1)}% · 物流 {respPct.l.toFixed(1)}% · 买家 {respPct.b.toFixed(1)}%
+                        商家 {respPct.sLabel}% · 物流 {respPct.lLabel}% · 买家 {respPct.bLabel}%
                       </span>
                     </div>
                     <div className="hg-insp-ds-bar">
-                      <div style={{ width: `${respPct.s}%`, background: '#16A34A' }} />
-                      <div style={{ width: `${respPct.l}%`, background: '#2563EB' }} />
-                      <div style={{ width: `${respPct.b}%`, background: '#F97316' }} />
+                      <div style={{ width: `${respPct.sBar}%`, background: '#16A34A' }} />
+                      <div style={{ width: `${respPct.lBar}%`, background: '#2563EB' }} />
+                      <div style={{ width: `${respPct.bBar}%`, background: '#F97316' }} />
                     </div>
                   </div>
                 )}
@@ -388,9 +433,9 @@ export default function ReasoningInspectorPanel({
                   </div>
                 ) : (
                   <>
-                    {(kgCard?.reasoning_steps || []).length > 0 && (
+                    {kgReasoningSteps.length > 0 && (
                       <div className="hg-insp-steps">
-                        {kgCard.reasoning_steps.slice(0, 3).map((st, idx) => (
+                        {kgReasoningSteps.slice(0, 3).map((st, idx) => (
                           <div key={idx} className="hg-insp-step-row">
                             <span className="hg-insp-step-idx">{st.step || idx + 1}</span>
                             <span className="hg-insp-step-txt">
@@ -427,17 +472,17 @@ export default function ReasoningInspectorPanel({
                   <span className="hg-insp-chip blue">
                     {ledger?.locked_sub_category ? (SUB_CAT_ZH[ledger.locked_sub_category] || ledger.locked_sub_category) : '未锁定'}
                   </span>
-                  {(ledger?.evaluated_skus || []).slice(0, 3).map((s) => (
-                    <span key={s.sku_id} className="hg-insp-sku-chip">
+                  {evaluatedSkus.slice(0, 3).map((s, idx) => (
+                    <span key={s.sku_id || idx} className="hg-insp-sku-chip">
                       {s.sku_id} · ¥{s.final_price}
                     </span>
                   ))}
                 </div>
-                {(ledger?.archived_skus || []).length > 0 && (
+                {archivedSkus.length > 0 && (
                   <div className="hg-insp-ledger-line">
                     <span className="hg-insp-kv-k">跨场景已归档隔离</span>
-                    {ledger.archived_skus.slice(0, 3).map((s) => (
-                      <span key={`ar-${s.sku_id}`} className="hg-insp-sku-chip archived">
+                    {archivedSkus.slice(0, 3).map((s, idx) => (
+                      <span key={`ar-${s.sku_id || idx}`} className="hg-insp-sku-chip archived">
                         已隔离 {s.sku_id} ({SUB_CAT_ZH[s.category_name] || s.category_name})
                       </span>
                     ))}
@@ -450,8 +495,8 @@ export default function ReasoningInspectorPanel({
             <section className="hg-insp-telemetry-bar">
               <div className="hg-insp-tel-item">
                 <span className="hg-insp-kv-k">L3 幻觉守卫</span>
-                <span className={`hg-insp-tel-v ${activeTurn.groundingPatched ? 'amber' : 'green'}`}>
-                  {activeTurn.groundingPatched ? '补丁自愈完成' : '零幻觉一次直通'}
+                <span className={`hg-insp-tel-v ${l3GuardView.cls}`}>
+                  {l3GuardView.label}
                 </span>
               </div>
               <div className="hg-insp-tel-item">

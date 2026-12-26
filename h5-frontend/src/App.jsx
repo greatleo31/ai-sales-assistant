@@ -455,9 +455,14 @@ export default function App() {
         role: 'assistant',
         userPrompt: cfg.userText,
         assistantPreset: type,
+        isPreset: true,
         text: '',
         presetType: null,
         uiCards: {},
+        telemetry: null,
+        groundingPatched: false,
+        uiCardsSynced: false,
+        isError: false,
         followupPills: [],
         feedback: null,
       },
@@ -507,7 +512,7 @@ export default function App() {
     }
 
     if (isRetry) {
-      // 原地重试：保留原用户提问，重置对应 AI 气泡所有动态状态
+      // 原地重试：保留原用户提问，重置对应 AI 气泡所有动态状态（含遥测与补丁标记）
       setMessages((prev) =>
         prev.map((m) =>
           m.id === assistantMsgId
@@ -516,6 +521,11 @@ export default function App() {
                 text: '',
                 decisionMeta: null,
                 uiCards: {},
+                telemetry: null,
+                groundingPatched: false,
+                groundingViolations: [],
+                uiCardsSynced: false,
+                isError: false,
                 followupPills: [],
                 feedback: null,
               }
@@ -539,6 +549,11 @@ export default function App() {
         text: '',
         decisionMeta: null,
         uiCards: {},
+        telemetry: null,
+        groundingPatched: false,
+        groundingViolations: [],
+        uiCardsSynced: false,
+        isError: false,
         followupPills: [],
         feedback: null,
       };
@@ -764,7 +779,12 @@ export default function App() {
       setMessages((prev) =>
         prev.map((m) =>
           m.id === assistantMsgId
-            ? { ...m, text: '服务连接繁忙，请点击右下角「重答」再试一次。' }
+            ? {
+                ...m,
+                text: '服务连接繁忙，请点击右下角「重答」再试一次。',
+                isError: true,
+                telemetry: null,
+              }
             : m
         )
       );

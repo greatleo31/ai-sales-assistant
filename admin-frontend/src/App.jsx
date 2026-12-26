@@ -37,13 +37,13 @@ function RuntimeBadge({ status }) {
   const context = windowSize ? ` · ${Math.round(windowSize / 1000)}K` : '';
   const state = status.circuit_breaker_state;
   const detail = local
-    ? '本地规则与确定性生成'
-    : `${status.gateway_node || '—'} · 平滑延迟 ${number(status.ewma_latency_ms, 1, ' ms')}${context}`;
+    ? '未配置远端模型密钥，默认采用本地规则与确定性生成'
+    : `已配置远端模型 · ${status.gateway_node || '—'} · 平滑延迟 ${number(status.ewma_latency_ms, 1, ' ms')}${context}`;
   return (
     <span className="runtime-badge" title={detail}>
       <span className={`status-dot ${local || state === 'CLOSED' ? 'green' : 'amber'}`} />
       <span className="oa-ellipsis">
-        {local ? `本地确定性引擎${context}` : `${status.llm_model || '—'} · 熔断器 ${state || '—'}`}
+        {local ? `本地确定性模式${context}` : `${status.llm_model || '—'} · 熔断器 ${state || '—'}`}
       </span>
     </span>
   );
