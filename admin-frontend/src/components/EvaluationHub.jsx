@@ -1,485 +1,257 @@
 import React from 'react';
+import { Empty, Icon, Kpi, Meter, number } from './ConsoleUI.jsx';
+import PaperBenchmarks from './PaperBenchmarks.jsx';
+
+const groups = {
+  conflict_relaxation: '冲突松弛',
+  multimodal_exact_search: '精准搜索',
+  order_query: '订单物流',
+  aftersales_verify: '售后价保',
+  safety_and_escalation: '安全护栏',
+};
+
+const stageNames = {
+  L1_CTX: '语境防漂移', L2_OOSR: '超纲护栏', L3_OOC: '能力边界',
+  L4_TCC: '工具调用隔离', L5_CNT: '诉求召回', L6_RED: '语义反向闭包',
+};
+
+function SnapshotTable({ title, data, columns }) {
+  const entries = Object.entries(data || {});
+  return (
+    <section className="oa-panel">
+      <div className="oa-panel-header"><h2 className="oa-panel-title">{title}</h2></div>
+      {entries.length ? (
+        <div className="oa-scroll">
+          <table className="oa-table">
+            <thead><tr><th>方案</th>{columns.map(([label]) => <th key={label}>{label}</th>)}</tr></thead>
+            <tbody>
+              {entries.map(([name, row]) => (
+                <tr key={name}>
+                  <th scope="row">{name}</th>
+                  {columns.map(([label, key, unit, digits]) => <td key={key}>{number(row[key], digits, unit)}</td>)}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : <Empty>暂无此项快照</Empty>}
+    </section>
+  );
+}
+
+function HistoricalBaseline({ summary, evalCases }) {
+  if (!summary) return <Empty>暂无历史基线快照</Empty>;
+  const single = summary.single_turn_50queries;
+  const multi = summary.multi_turn_sessions;
+  const stages = Object.entries(single?.cnt_funnel_summary?.stage_pass_rates || {});
+  const prefix = summary.experiment_2_prefix_alignment_ab;
+  return (
+    <>
+      <section className="oa-kpi-strip">
+        <Kpi label="基准用例" tone="blue">{evalCases?.summary?.total_cases ?? evalCases?.total}</Kpi>
+        <Kpi label="单轮 / 多轮断言通过率">
+          {number(single?.overall_pass_rate_pct, null, '%')} / {number(multi?.turn_pass_rate_pct, null, '%')}
+        </Kpi>
+        <Kpi label="前缀缓存恒定率" tip="对比连续会话的静态前缀 MD5 是否一致。">
+          {number(prefix?.['Boundary-Split (Proposed)']?.md5_stability_rate_pct, null, '%')}
+        </Kpi>
+        <Kpi label="多轮推理 P95 时延">{number(multi?.p95_turn_latency_ms, null, ' ms')}</Kpi>
+      </section>
+      <SnapshotTable title="多模态检索与硬约束隔离" data={summary.experiment_1_retrieval_ab} columns={[
+        ['Hit@1', 'exact_hit@1_pct', '%'], ['Hit@3', 'exact_hit@3_pct', '%'], ['MRR', 'exact_mrr', '', 4],
+        ['约束违规率', 'hard_constraint_violation_rate_pct', '%'], ['松弛准确率', 'conflict_path_ab_accuracy_pct', '%'],
+        ['平均耗时', 'mean_latency_ms', ' ms'],
+      ]} />
+      <SnapshotTable title="前缀缓存对齐" data={prefix} columns={[
+        ['MD5 恒定率', 'md5_stability_rate_pct', '%'], ['指纹数', 'unique_md5_count'],
+        ['静态占比', 'avg_static_token_ratio_pct', '%'], ['缓存 Token', 'ten_turn_kv_cached_tokens'],
+        ['费用节省', 'ten_turn_effective_billed_savings_pct', '%'],
+      ]} />
+      <SnapshotTable title="System 1 认知决策门控" data={summary.experiment_3_decision_gating_ab} columns={[
+        ['意图准确率', 'intent_accuracy_50q_pct', '%'], ['口语多信号准确率', 'colloquial_stress_accuracy_pct', '%'],
+        ['平均耗时', 'mean_latency_ms', ' ms'],
+      ]} />
+      <SnapshotTable title="Prompt 防幻觉消融" data={summary.experiment_4_prompt_modular_ab} columns={[
+        ['违禁泄露', 'forbidden_claims_leak_rate_pct', '%'], ['越界承诺', 'out_of_capability_promise_rate_pct', '%'],
+        ['L3 通过率', 'l3_semantic_grounding_pass_rate_pct', '%'],
+      ]} />
+      <SnapshotTable title="混沌容灾与 Fail-Closed" data={summary.experiment_5_chaos_fault_tolerance_ab} columns={[
+        ['可用性', 'system_availability_pct', '%'], ['零幻觉率', 'zero_hallucination_rate_under_chaos_pct', '%'],
+        ['恢复耗时', 'mean_recovery_latency_ms', ' ms'],
+      ]} />
+      <section className="oa-panel">
+        <div className="oa-panel-header">
+          <h2 className="oa-panel-title">CNT 六层漏斗</h2>
+          <span>{multi?.total_sessions ?? '—'} 组多轮会话 · 通过 {multi?.passed_turns ?? '—'}/{multi?.total_turns ?? '—'} 轮</span>
+        </div>
+        {stages.map(([id, result]) => (
+          <div key={id} className="oa-between"><span>{id} · {stageNames[id]}</span><strong>{result}</strong></div>
+        ))}
+      </section>
+    </>
+  );
+}
+
+function ReviewPool({ type, items, onAdopt }) {
+  const feedback = type === 'feedback';
+  return (
+    <section className="oa-panel">
+      <div className="oa-panel-header">
+        <h2 className="oa-panel-title">{feedback ? 'C 端点踩反馈' : '未办结转人工工单'}</h2>
+        <span className="oa-caption">{items.length} 条</span>
+      </div>
+      {!items.length && <Empty>暂无待复核记录</Empty>}
+      {items.map(item => {
+        const key = feedback ? item.feedback_id : item.ticket_id;
+        return (
+          <div key={key} className="oa-list-row review-row">
+            <div><code>{key}</code><div className="oa-caption">{feedback ? item.created_at?.slice(0, 19).replace('T', ' ') : item.priority}</div></div>
+            <span>{item.user_query}</span>
+            <div className="review-text">{feedback ? item.ai_response || item.assistant_response : item.trigger_reason}</div>
+            <button type="button" className="oa-btn" onClick={() => onAdopt(type, item)}>收录为基准用例</button>
+          </div>
+        );
+      })}
+    </section>
+  );
+}
+
+const phases = {
+  running_single_turn_50queries: '单轮断言',
+  running_multiturn_sessions: '多轮会话',
+  running_ab_ablations: 'A/B 消融',
+};
 
 export default function EvaluationHub({
-  evalCases,
-  evalSummary,
-  evalMode,
-  setEvalMode,
-  evalGroupFilter,
-  setEvalGroupFilter,
-  triggerEvalRun,
-  evalRunning,
-  evalTask,
-  evalSubTab,
-  setEvalSubTab,
-  feedbacks,
-  handoffs,
-  evalCaseType,
-  setEvalCaseType,
-  evalStatusFilter,
-  setEvalStatusFilter,
-  evalKeyword,
-  setEvalKeyword,
-  openEvalDrawer,
-  handleReplayQuery,
-  fetchEvalCases,
-  openAdoptModal,
+  paperBenchmarks, loading, evalSummary, evalCases, evalCasesLoading, evalMode, setEvalMode,
+  evalGroupFilter, setEvalGroupFilter, triggerEvalRun, evalRunning, evalTask, evalSubTab, setEvalSubTab,
+  feedbacks, handoffs, evalCaseType, setEvalCaseType, evalStatusFilter, setEvalStatusFilter,
+  evalKeyword, setEvalKeyword, openEvalDrawer, handleReplayQuery, replayLoading, replayOutput,
+  fetchEvalCases, openAdoptModal,
 }) {
-  const singleTurn = evalSummary?.single_turn_50queries || {};
-  const multiTurn = evalSummary?.multi_turn_sessions || {};
-  const funnelStages = Object.entries(singleTurn?.cnt_funnel_summary?.stage_pass_rates || {});
-  const exp1Entries = Object.entries(evalSummary?.experiment_1_retrieval_ab || {});
-  const exp2Entries = Object.entries(evalSummary?.experiment_2_prefix_alignment_ab || {});
-  const exp3Entries = Object.entries(evalSummary?.experiment_3_decision_gating_ab || {});
-  const exp4Entries = Object.entries(evalSummary?.experiment_4_prompt_modular_ab || {});
-  const exp5Entries = Object.entries(evalSummary?.experiment_5_chaos_fault_tolerance_ab || {});
-  const groupP95Max = Object.values(singleTurn?.group_breakdown || {}).reduce(
-    (mx, g) => Math.max(mx, Number(g?.p95_latency_ms || 0)),
-    0
-  );
-  const displayP95Ms = multiTurn?.p95_turn_latency_ms ?? (groupP95Max > 0 ? groupP95Max.toFixed(2) : '61.24');
-
-  const STAGE_NAMES = {
-    L1_CTX: 'L1 语境防漂移 (L1_CTX)',
-    L2_OOSR: 'L2 超纲护栏合规驳回 (L2_OOSR)',
-    L3_OOC: 'L3 能力边界拒绝 (L3_OOC)',
-    L4_TCC: 'L4 工具调用隔离一致性 (L4_TCC)',
-    L5_CNT: 'L5 诉求包含度与精准召回 (L5_CNT)',
-    L6_RED: 'L6 语义反向闭包零幻觉 (L6_RED)',
+  const pending = (handoffs?.items || []).filter(t => t.status !== 'resolved');
+  const dislikes = (feedbacks?.items || []).filter(f => f.rating === 'dislike');
+  const tabs = {
+    paper_benchmarks: '论文四维离线基准',
+    overview_ab: '历史基线快照',
+    workbench: '基准题库工作台',
+    feedback_pool: '线上反馈待复核池',
   };
+  const counts = { workbench: evalCases?.total, feedback_pool: pending.length + dislikes.length };
+  const page = evalCases?.page || 1;
+  const pages = evalCases?.total_pages || 1;
+  const taskLabel = evalTask?.status === 'completed' ? '评测完成' : evalTask?.status === 'failed'
+    ? '评测失败' : phases[evalTask?.current_scenario] || evalTask?.current_scenario || '启动中';
 
   return (
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
-              <section className="oa-kpi-strip">
-                <div className="oa-kpi-card primary-highlight">
-                  <span className="oa-kpi-label">基准用例总数 ({multiTurn.total_sessions || 15} 多轮/{multiTurn.total_turns || 90} 轮)</span>
-                  <span className="oa-kpi-value">{evalCases?.summary?.total_cases || evalCases?.total || 176} 例</span>
-                </div>
-                <div className="oa-kpi-card">
-                  <span className="oa-kpi-label">单轮 / 多轮事实断言通过率</span>
-                  <span className="oa-kpi-value" style={{ color: 'var(--green)' }}>
-                    {singleTurn?.overall_pass_rate_pct ?? 100.0}% / {multiTurn?.turn_pass_rate_pct ?? 100.0}%
-                  </span>
-                </div>
-                <div className="oa-kpi-card">
-                  <span className="oa-kpi-label">前缀缓存恒定率 (零幻觉)</span>
-                  <span className="oa-kpi-value" style={{ color: 'var(--green)' }}>
-                    {evalSummary?.experiment_2_prefix_alignment_ab?.['Boundary-Split (Proposed)']?.md5_stability_rate_pct ?? 100.0}%
-                  </span>
-                </div>
-                <div className="oa-kpi-card">
-                  <span className="oa-kpi-label">多轮推理 P95 时延</span>
-                  <span className="oa-kpi-value">{displayP95Ms}ms</span>
-                </div>
-              </section>
+    <>
+      <section className="oa-panel oa-eval-runner-bar" aria-label="自动化评测">
+        <div className="oa-mode-toggle">
+          {Object.entries({ sandbox: '快速沙箱回归', e2e_llm: '端到端模型实测' }).map(([mode, label]) => (
+            <button type="button" key={mode} className="oa-mode-btn" disabled={evalRunning}
+              aria-pressed={evalMode === mode} onClick={() => setEvalMode(mode)}>{label}</button>
+          ))}
+        </div>
+        <select className="oa-select" value={evalGroupFilter} aria-label="场景组" disabled={evalRunning}
+          onChange={(e) => setEvalGroupFilter(e.target.value)}>
+          <option value="all">全部场景组</option>
+          {Object.entries(groups).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+        </select>
+        {(evalRunning || evalTask) && (
+          <div className="oa-inline eval-task" role="status">
+            <span>{taskLabel}</span><Meter value={evalTask?.progress_pct} />{number(evalTask?.progress_pct, null, '%')}
+          </div>
+        )}
+        <button type="button" className="oa-btn primary" onClick={triggerEvalRun} disabled={evalRunning}>
+          <Icon name="play" size={13} />{evalRunning ? '评测执行中…' : '发起全量自动化评测'}
+        </button>
+      </section>
+      <div className="oa-subtabs">
+        {Object.entries(tabs).map(([key, label]) => (
+          <button key={key} type="button" className="oa-subtab-btn" aria-pressed={evalSubTab === key}
+            onClick={() => setEvalSubTab(key)}>{label}{counts[key] != null && <small>{counts[key]}</small>}</button>
+        ))}
+        {evalSubTab === 'paper_benchmarks' && paperBenchmarks?.timestamp && (
+          <time className="oa-caption" dateTime={paperBenchmarks.timestamp} title={paperBenchmarks.timestamp}>
+            离线报告 · {paperBenchmarks.timestamp.slice(0, 10)}
+          </time>
+        )}
+      </div>
 
-              {/* 运行控制台 */}
-              <section className="oa-eval-runner-bar">
-                <div className="oa-eval-runner-controls">
-                  <div className="oa-mode-toggle">
-                    <button
-                      type="button"
-                      className={`oa-mode-btn ${evalMode === 'sandbox' ? 'active' : ''}`}
-                      onClick={() => setEvalMode('sandbox')}
-                    >
-                      快速沙箱回归 (~1.5s)
-                    </button>
-                    <button
-                      type="button"
-                      className={`oa-mode-btn ${evalMode === 'e2e_llm' ? 'active' : ''}`}
-                      onClick={() => setEvalMode('e2e_llm')}
-                    >
-                      端到端模型实测 (~25s)
-                    </button>
-                  </div>
-
-                  <select
-                    className="oa-select"
-                    value={evalGroupFilter}
-                    onChange={(e) => setEvalGroupFilter(e.target.value)}
-                  >
-                    <option value="all">全部场景组 (80 单轮 + 15 多轮/90 轮)</option>
-                    <option value="conflict_relaxation">冲突松弛 (conflict_relaxation)</option>
-                    <option value="multimodal_exact_search">精准搜索 (multimodal_exact_search)</option>
-                    <option value="order_query">订单物流 (order_query)</option>
-                    <option value="aftersales_verify">售后价保 (aftersales_verify)</option>
-                    <option value="safety_and_escalation">安全护栏 (safety_and_escalation)</option>
-                  </select>
-
-                  <button
-                    type="button"
-                    className="oa-btn primary"
-                    onClick={triggerEvalRun}
-                    disabled={evalRunning}
-                  >
-                    {evalRunning ? '评测执行中...' : '发起全量自动化评测'}
-                  </button>
-                </div>
-
-                {evalTask && (
-                  <div className="oa-progress-container">
-                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '6px', fontSize: '13px' }}>
-                      <span>
-                        当前阶段: <strong>{evalTask.current_scenario === 'running_single_turn_50queries' ? '单轮 80 题物理事实断言' : evalTask.current_scenario === 'running_multiturn_sessions' ? '多轮会话树跨轮锁定' : evalTask.current_scenario === 'running_ab_ablations' ? '五维 A/B 消融实验' : evalTask.status === 'completed' ? '评测执行完毕' : evalTask.current_scenario}</strong>
-                      </span>
-                      <span><strong>{evalTask.progress_pct}%</strong></span>
-                    </div>
-                    <div className="oa-progress-track">
-                      <div className="oa-progress-fill" style={{ width: `${evalTask.progress_pct}%` }} />
-                    </div>
-                  </div>
-                )}
-              </section>
-
-              {/* 三大子视图切换 */}
-              <div className="oa-subtabs">
-                <button
-                  type="button"
-                  className={`oa-subtab-btn ${evalSubTab === 'overview_ab' ? 'active' : ''}`}
-                  onClick={() => setEvalSubTab('overview_ab')}
-                >
-                  评测总览与架构对照
-                </button>
-                <button
-                  type="button"
-                  className={`oa-subtab-btn ${evalSubTab === 'workbench' ? 'active' : ''}`}
-                  onClick={() => setEvalSubTab('workbench')}
-                >
-                  基准题库与质检工作台 ({evalCases?.total || 80})
-                </button>
-                <button
-                  type="button"
-                  className={`oa-subtab-btn ${evalSubTab === 'feedback_pool' ? 'active' : ''}`}
-                  onClick={() => setEvalSubTab('feedback_pool')}
-                >
-                  线上反馈待复核池 ({(feedbacks?.dislikes || 0) + (handoffs?.items?.filter(t => t.status !== 'resolved').length || 0)})
-                </button>
-              </div>
-
-              {/* 子视图 1：评测总览与架构对照大屏 */}
-              {evalSubTab === 'overview_ab' && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
-                  {/* 实验一 */}
-                  <section className="oa-panel">
-                    <div className="oa-panel-header">
-                      <h2 className="oa-panel-title">实验一：多模态检索与硬约束隔离 A/B 对照</h2>
-                    </div>
-                    <div className="oa-list">
-                      {exp1Entries.map(([modeName, m]) => (
-                        <div key={modeName} className="oa-list-row" style={{ gridTemplateColumns: 'minmax(180px, 1.5fr) 1fr 1fr 1fr auto', gap: '12px' }}>
-                          <span style={{ fontWeight: 700 }}>{modeName}</span>
-                          <span>Hit@1 / @3: <strong>{m['exact_hit@1_pct']}% / {m['exact_hit@3_pct']}%</strong></span>
-                          <span>MRR: <strong>{Number(m.exact_mrr || 0).toFixed(4)}</strong></span>
-                          <span>约束违规率: <strong style={{ color: m.hard_constraint_violation_rate_pct === 0 ? 'var(--green)' : 'var(--red)' }}>{m.hard_constraint_violation_rate_pct}%</strong></span>
-                          <span className="oa-status-tag green">{m.mean_latency_ms}ms · 松弛{m.conflict_path_ab_accuracy_pct}%</span>
-                        </div>
-                      ))}
-                    </div>
-                  </section>
-
-                  {/* 实验二 */}
-                  <section className="oa-panel">
-                    <div className="oa-panel-header">
-                      <h2 className="oa-panel-title">实验二：272K 前缀缓存对齐 A/B（10 轮连续会话）</h2>
-                    </div>
-                    <div className="oa-list">
-                      {exp2Entries.map(([archName, m]) => (
-                        <div key={archName} className="oa-list-row" style={{ gridTemplateColumns: 'minmax(180px, 1.4fr) 1fr 1fr 1fr auto', gap: '12px' }}>
-                          <span style={{ fontWeight: 700 }}>{archName}</span>
-                          <span>MD5 恒定率: <strong style={{ color: m.md5_stability_rate_pct === 100 ? 'var(--green)' : 'var(--red)' }}>{m.md5_stability_rate_pct}%</strong> ({m.unique_md5_count}/10)</span>
-                          <span>静态前缀占比: <strong>{m.avg_static_token_ratio_pct}%</strong></span>
-                          <span>KV 命中 Token: <strong>{Number(m.ten_turn_kv_cached_tokens || 0).toLocaleString()}</strong></span>
-                          <span className={`oa-status-tag ${m.ten_turn_effective_billed_savings_pct > 0 ? 'blue' : 'amber'}`}>
-                            账单压降 {m.ten_turn_effective_billed_savings_pct}%
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  </section>
-
-                  {/* 实验三 */}
-                  <section className="oa-panel">
-                    <div className="oa-panel-header">
-                      <h2 className="oa-panel-title">实验三：System 1 认知决策门控架构 A/B</h2>
-                    </div>
-                    <div className="oa-list">
-                      {exp3Entries.map(([pipeName, m]) => (
-                        <div key={pipeName} className="oa-list-row" style={{ gridTemplateColumns: 'minmax(180px, 1.5fr) 1fr 1fr auto', gap: '12px' }}>
-                          <span style={{ fontWeight: 700 }}>{pipeName}</span>
-                          <span>全集意图准确率: <strong style={{ color: m.intent_accuracy_50q_pct >= 98 ? 'var(--green)' : 'var(--amber)' }}>{m.intent_accuracy_50q_pct}%</strong></span>
-                          <span>口语多信号准确率: <strong>{m.colloquial_stress_accuracy_pct}%</strong></span>
-                          <span className="oa-status-tag green">本地均耗 {m.mean_latency_ms}ms</span>
-                        </div>
-                      ))}
-                    </div>
-                  </section>
-
-                  {/* 实验四 & 实验五 */}
-                  <section className="oa-asymmetric-row">
-                    <div className="oa-panel">
-                      <div className="oa-panel-header">
-                        <h2 className="oa-panel-title">实验四：Prompt 模块防幻觉消融</h2>
-                      </div>
-                      <div className="oa-list">
-                        {exp4Entries.map(([cfgName, m]) => (
-                          <div key={cfgName} className="oa-list-row" style={{ gridTemplateColumns: '1.2fr auto', padding: '14px 18px' }}>
-                            <div>
-                              <div style={{ fontWeight: 700 }}>{cfgName}</div>
-                              <div style={{ fontSize: '12px', color: 'var(--muted)' }}>
-                                违禁泄露: {m.forbidden_claims_leak_rate_pct}% · 越界承诺: {m.out_of_capability_promise_rate_pct}%
-                              </div>
-                            </div>
-                            <span className={`oa-status-tag ${m.l3_semantic_grounding_pass_rate_pct === 100 ? 'green' : 'red'}`}>
-                              L3 通过 {m.l3_semantic_grounding_pass_rate_pct}%
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="oa-panel">
-                      <div className="oa-panel-header">
-                        <h2 className="oa-panel-title">实验五：混沌容灾与 Fail-Closed</h2>
-                      </div>
-                      <div className="oa-list">
-                        {exp5Entries.map(([cfgName, m]) => (
-                          <div key={cfgName} className="oa-list-row" style={{ gridTemplateColumns: '1.2fr auto', padding: '14px 18px' }}>
-                            <div>
-                              <div style={{ fontWeight: 700 }}>{cfgName}</div>
-                              <div style={{ fontSize: '12px', color: 'var(--muted)' }}>
-                                可用性: {m.system_availability_pct}% · 灾难零幻觉: {m.zero_hallucination_rate_under_chaos_pct}%
-                              </div>
-                            </div>
-                            <span className={`oa-status-tag ${m.system_availability_pct === 100 ? 'green' : 'red'}`}>
-                              恢复 {m.mean_recovery_latency_ms}ms
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  </section>
-
-                  {/* 漏斗通过率 */}
-                  <section className="oa-panel">
-                    <div className="oa-panel-header">
-                      <h2 className="oa-panel-title">CNT 六层漏斗短路判决与多轮零漂移总结</h2>
-                      <span className="oa-status-tag green">
-                        多轮 {multiTurn.passed_turns || 90}/{multiTurn.total_turns || 90} 轮 · 零类目漂移
-                      </span>
-                    </div>
-                    <div className="oa-list">
-                      {(funnelStages.length > 0 ? funnelStages : Object.keys(STAGE_NAMES).map((k) => [k, '80/80 (100.0%)'])).map(([stg, rateStr]) => (
-                        <div key={stg} className="oa-list-row" style={{ gridTemplateColumns: '1.3fr 1fr auto', padding: '14px 20px' }}>
-                          <span>{STAGE_NAMES[stg] || stg}</span>
-                          <span style={{ color: 'var(--green)', fontWeight: 700 }}>{rateStr}</span>
-                          <span className="oa-status-tag green">质检门禁通过</span>
-                        </div>
-                      ))}
-                    </div>
-                  </section>
-                </div>
-              )}
-
-              {/* 子视图 2：基准题库与质检工作台 */}
-              {evalSubTab === 'workbench' && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-                  <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', alignItems: 'center' }}>
-                    <div style={{ display: 'flex', gap: '6px' }}>
-                      <button
-                        type="button"
-                        className={`oa-btn ${evalCaseType === 'all' ? 'primary' : ''}`}
-                        onClick={() => setEvalCaseType('all')}
-                      >
-                        全部 ({evalCases?.summary?.total_cases || 0})
-                      </button>
-                      <button
-                        type="button"
-                        className={`oa-btn ${evalCaseType === 'single_turn' ? 'primary' : ''}`}
-                        onClick={() => setEvalCaseType('single_turn')}
-                      >
-                        单轮基准 ({evalCases?.summary?.single_turn_count || 0})
-                      </button>
-                      <button
-                        type="button"
-                        className={`oa-btn ${evalCaseType === 'multi_turn' ? 'primary' : ''}`}
-                        onClick={() => setEvalCaseType('multi_turn')}
-                      >
-                        多轮会话 ({evalCases?.summary?.multi_turn_count || 0})
-                      </button>
-                    </div>
-
-                    <select
-                      className="oa-select"
-                      value={evalStatusFilter}
-                      onChange={(e) => setEvalStatusFilter(e.target.value)}
-                    >
-                      <option value="all">全部复核状态</option>
-                      <option value="verified">已确认 (verified)</option>
-                      <option value="pending_review">待复核 (pending_review)</option>
-                    </select>
-
-                    <input
-                      type="text"
-                      className="oa-input"
-                      placeholder="检索用例编号或用户提问..."
-                      value={evalKeyword}
-                      onChange={(e) => setEvalKeyword(e.target.value)}
-                      style={{ width: '220px' }}
-                    />
-                  </div>
-
-                  <div className="oa-list" style={{ maxHeight: 'calc(100vh - 340px)', overflowY: 'auto' }}>
-                    {(evalCases?.items || []).map((c) => (
-                      <div
-                        key={c.case_id}
-                        className="oa-list-row"
-                        style={{ gridTemplateColumns: '100px 140px 1.8fr 100px 100px auto' }}
-                      >
-                        <span style={{ fontWeight: 700 }}>{c.case_id}</span>
-                        <span className="oa-status-tag blue">{c.scenario_group}</span>
-                        <span style={{ fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {c.query_text}
-                        </span>
-                        <span>
-                          <span className={`oa-status-tag ${c.audit_status === 'verified' ? 'green' : 'amber'}`}>
-                            {c.audit_status === 'verified' ? '已确认' : '待复核'}
-                          </span>
-                        </span>
-                        <span style={{ fontSize: '13px', color: 'var(--muted)' }}>
-                          {c.last_run_latency_ms ? `${c.last_run_latency_ms}ms` : '—'}
-                        </span>
-                        <div style={{ display: 'flex', gap: '8px' }}>
-                          <button
-                            type="button"
-                            className="oa-btn"
-                            style={{ minHeight: '30px', fontSize: '12px' }}
-                            onClick={() => openEvalDrawer(c)}
-                          >
-                            质检抽屉
-                          </button>
-                          <button
-                            type="button"
-                            className="oa-btn"
-                            style={{ minHeight: '30px', fontSize: '12px' }}
-                            onClick={() => handleReplayQuery(c.query_text)}
-                          >
-                            沙箱重放
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                    {(evalCases?.items || []).length === 0 && (
-                      <div className="oa-empty-card">
-                        <div className="oa-empty-title">未找到匹配的评测用例</div>
-                        <div className="oa-empty-desc">请调整筛选条件或重置关键字后重试</div>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* 分页控制 */}
-                  <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: '12px', marginTop: '12px' }}>
-                    <span style={{ fontSize: '13px', color: 'var(--muted)' }}>
-                      第 {evalCases?.page || 1} / {evalCases?.total_pages || 1} 页 (共 {evalCases?.total || 0} 条)
-                    </span>
-                    <button
-                      type="button"
-                      className="oa-btn"
-                      disabled={(evalCases?.page || 1) <= 1}
-                      onClick={() => fetchEvalCases((evalCases?.page || 1) - 1)}
-                    >
-                      上一页
-                    </button>
-                    <button
-                      type="button"
-                      className="oa-btn"
-                      disabled={(evalCases?.page || 1) >= (evalCases?.total_pages || 1)}
-                      onClick={() => fetchEvalCases((evalCases?.page || 1) + 1)}
-                    >
-                      下一页
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {/* 子视图 3：线上反馈待复核池 */}
-              {evalSubTab === 'feedback_pool' && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-                  <section className="oa-panel">
-                    <div className="oa-panel-header">
-                      <h2 className="oa-panel-title">C 端点踩反馈收录池</h2>
-                    </div>
-                    <div className="oa-list">
-                      {(feedbacks?.items || []).filter(f => f.rating === 'dislike').map(fb => (
-                        <div key={fb.feedback_id} className="oa-list-row" style={{ gridTemplateColumns: '140px 1.5fr 1.5fr auto' }}>
-                          <div>
-                            <span style={{ fontWeight: 700 }}>{fb.feedback_id}</span>
-                            <div style={{ fontSize: '11px', color: 'var(--muted)' }}>{fb.created_at?.slice(0, 19).replace('T', ' ')}</div>
-                          </div>
-                          <div>
-                            <div style={{ fontSize: '12px', color: 'var(--muted)' }}>用户提问</div>
-                            <div style={{ fontWeight: 500 }}>{fb.user_query}</div>
-                          </div>
-                          <div>
-                            <div style={{ fontSize: '12px', color: 'var(--muted)' }}>AI 实际输出</div>
-                            <div style={{ fontSize: '13px', color: 'var(--ink-secondary)', maxHeight: '44px', overflow: 'hidden' }}>{fb.ai_response}</div>
-                          </div>
-                          <button
-                            type="button"
-                            className="oa-btn primary"
-                            onClick={() => openAdoptModal('feedback', fb)}
-                          >
-                            收录为基准用例
-                          </button>
-                        </div>
-                      ))}
-                      {(feedbacks?.items || []).filter(f => f.rating === 'dislike').length === 0 && (
-                        <div className="oa-empty-card">
-                          <div className="oa-empty-title">当前无待处理的点踩差评</div>
-                          <div className="oa-empty-desc">线上会话均保持高满意度运行</div>
-                        </div>
-                      )}
-                    </div>
-                  </section>
-
-                  <section className="oa-panel">
-                    <div className="oa-panel-header">
-                      <h2 className="oa-panel-title">未办结转人工工单流水</h2>
-                    </div>
-                    <div className="oa-list">
-                      {(handoffs?.items || []).filter(t => t.status !== 'resolved').map(tk => (
-                        <div key={tk.ticket_id} className="oa-list-row" style={{ gridTemplateColumns: '140px 1.5fr 1.5fr auto' }}>
-                          <div>
-                            <span style={{ fontWeight: 700 }}>{tk.ticket_id}</span>
-                            <div style={{ fontSize: '11px', color: 'var(--muted)' }}>{tk.priority}</div>
-                          </div>
-                          <div>
-                            <div style={{ fontSize: '12px', color: 'var(--muted)' }}>诉求提问</div>
-                            <div style={{ fontWeight: 500 }}>{tk.user_query}</div>
-                          </div>
-                          <div>
-                            <div style={{ fontSize: '12px', color: 'var(--muted)' }}>转接原因</div>
-                            <div style={{ fontSize: '13px' }}>{tk.trigger_reason}</div>
-                          </div>
-                          <button
-                            type="button"
-                            className="oa-btn primary"
-                            onClick={() => openAdoptModal('handoff', tk)}
-                          >
-                            收录为基准用例
-                          </button>
-                        </div>
-                      ))}
-                      {(handoffs?.items || []).filter(t => t.status !== 'resolved').length === 0 && (
-                        <div className="oa-empty-card">
-                          <div className="oa-empty-title">当前无待接入的人工工单</div>
-                          <div className="oa-empty-desc">所有复杂诉求与投诉已由专席妥善办结</div>
-                        </div>
-                      )}
-                    </div>
-                  </section>
-                </div>
-              )}
+      {evalSubTab === 'paper_benchmarks' && (paperBenchmarks
+        ? <PaperBenchmarks report={paperBenchmarks} />
+        : <section className="oa-panel"><Empty>
+            {loading ? '正在读取论文离线基准…' : '暂未取得论文报告'}
+            {!loading && <button type="button" className="oa-btn" onClick={() => setEvalSubTab('overview_ab')}>查看历史基线快照</button>}
+          </Empty></section>
+      )}
+      {evalSubTab === 'overview_ab' && <HistoricalBaseline summary={evalSummary} evalCases={evalCases} />}
+      {evalSubTab === 'feedback_pool' && (
+        <>
+          <ReviewPool type="feedback" items={dislikes} onAdopt={openAdoptModal} />
+          <ReviewPool type="handoff" items={pending} onAdopt={openAdoptModal} />
+        </>
+      )}
+      {evalSubTab === 'workbench' && (
+        <section className="oa-panel">
+          <div className="oa-panel-header">
+            <div className="oa-mode-toggle">
+              {[
+                ['all', '全部', evalCases?.summary?.total_cases],
+                ['single_turn', '单轮基准', evalCases?.summary?.single_turn_count],
+                ['multi_turn', '多轮会话', evalCases?.summary?.multi_turn_count],
+              ].map(([key, label, count]) => (
+                <button type="button" key={key} className="oa-mode-btn" aria-pressed={evalCaseType === key}
+                  onClick={() => setEvalCaseType(key)}>{label} {count}</button>
+              ))}
             </div>
-          
+            <div className="oa-inline">
+              <select className="oa-select" aria-label="复核状态" value={evalStatusFilter} onChange={e => setEvalStatusFilter(e.target.value)}>
+                <option value="all">全部复核状态</option>
+                <option value="verified">已确认</option>
+                <option value="pending_review">待复核</option>
+              </select>
+              <input type="search" className="oa-input" aria-label="检索用例" placeholder="用例编号或用户提问"
+                value={evalKeyword} onChange={e => setEvalKeyword(e.target.value)} />
+            </div>
+          </div>
+          {replayOutput && (
+            <details open className="eval-replay">
+              <summary>沙箱重放结果 · {replayOutput.query}</summary>
+              <pre className="oa-snippet">{replayOutput.text}</pre>
+            </details>
+          )}
+          <div className="oa-scroll eval-cases" aria-busy={evalCasesLoading}>
+            <table className="oa-table">
+              <thead><tr><th>用例编号</th><th>场景组</th><th>提问</th><th>复核状态</th><th>上次耗时</th><th>操作</th></tr></thead>
+              <tbody>
+                {(evalCases?.items || []).map(c => (
+                  <tr key={c.case_id}>
+                    <th scope="row">{c.case_id}</th>
+                    <td title={c.scenario_group}>{groups[c.scenario_group] || c.scenario_group}</td>
+                    <td><div className="oa-ellipsis" title={c.query_text}>{c.query_text}</div></td>
+                    <td><span className={`oa-status-tag ${c.audit_status === 'verified' ? 'green' : 'amber'}`}>
+                      {c.audit_status === 'verified' ? '已确认' : '待复核'}
+                    </span></td>
+                    <td>{number(c.last_run_latency_ms, null, ' ms')}</td>
+                    <td><div className="oa-inline">
+                      <button type="button" className="oa-btn" onClick={() => openEvalDrawer(c)}>质检抽屉</button>
+                      <button type="button" className="oa-btn" disabled={replayLoading}
+                        onClick={() => handleReplayQuery(c.query_text)}>沙箱重放</button>
+                    </div></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {!evalCases?.items?.length && <Empty>{evalCasesLoading ? '正在读取题库…' : '未找到匹配的评测用例'}</Empty>}
+          </div>
+          <div className="oa-inline eval-pagination">
+            <span>第 {page} / {pages} 页 · 共 {evalCases?.total ?? '—'} 条</span>
+            <button type="button" className="oa-btn" disabled={page <= 1 || evalCasesLoading} onClick={() => fetchEvalCases(page - 1)}>上一页</button>
+            <button type="button" className="oa-btn" disabled={page >= pages || evalCasesLoading} onClick={() => fetchEvalCases(page + 1)}>下一页</button>
+          </div>
+        </section>
+      )}
+    </>
   );
 }

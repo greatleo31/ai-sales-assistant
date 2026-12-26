@@ -854,6 +854,7 @@ async def admin_runtime_status_endpoint() -> Dict[str, Any]:
         "gateway_url": _sanitize_gateway_url(primary_node.url),
         "llm_protocol": primary_node.protocol,
         "llm_model": primary_node.model,
+        "llm_mode": "remote_llm" if bool(settings.llm_primary_api_key) else "deterministic_local",
         "circuit_breaker_state": primary_node.breaker.state,
         "circuit_breaker_failures": primary_node.breaker.failure_count,
         "ewma_latency_ms": primary_node.ewma_latency_ms,
@@ -876,6 +877,15 @@ async def admin_eval_summary_endpoint() -> Dict[str, Any]:
     if not summary_path.exists():
         raise HTTPException(status_code=404, detail="data/eval_results_summary.json not found")
     return json.loads(summary_path.read_text(encoding="utf-8"))
+
+
+@app.get("/api/v1/admin/paper-benchmarks", dependencies=[Depends(get_current_admin)])
+async def admin_paper_benchmarks_endpoint() -> Dict[str, Any]:
+    """只读返回论文四维离线基准报告。"""
+    report_path = ROOT_DIR / "docs" / "eval_reports" / "final_paper_benchmark_results.json"
+    if not report_path.is_file():
+        raise HTTPException(status_code=404, detail="docs/eval_reports/final_paper_benchmark_results.json not found")
+    return json.loads(report_path.read_text(encoding="utf-8"))
 
 
 @app.get("/api/v1/admin/benchmark-queries", dependencies=[Depends(get_current_admin)])

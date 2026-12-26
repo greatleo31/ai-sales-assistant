@@ -1,115 +1,105 @@
-import React from 'react';
+import React, { useState } from 'react';
+import { Empty, Kpi, Meter, number, rate } from './ConsoleUI.jsx';
 
-export default function KGRagLab({ ragStats, kgStats }) {
-  const nodeTypes = Object.entries(kgStats?.node_types || {});
-  const relationTypes = Object.entries(kgStats?.relation_types || {});
+const focusRelations = {
+  RELAXES_TO: 'blue',
+  HAS_NUMERIC_SPEC: 'teal',
+  HAS_SOFT_FEATURE: 'indigo',
+  MISSING_SPEC: 'amber',
+};
+
+function Distribution({ title, data, relations = false }) {
+  const [limit, setLimit] = useState(8);
+  const [expanded, setExpanded] = useState(false);
+  const entries = Object.entries(data || {}).sort((a, b) => b[1] - a[1]);
+  const maximum = entries[0]?.[1];
+  const visible = expanded ? entries : entries.slice(0, limit);
+  // 低频关键边单列标注，保留榜单原始排序。
+  const extra = relations && !expanded
+    ? entries.slice(limit).filter(([name]) => focusRelations[name])
+    : [];
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
-      <section className="oa-kpi-strip">
-        <div className="oa-kpi-card primary-highlight">
-          <span className="oa-kpi-label">知识图谱节点 / 三元组边</span>
-          <span className="oa-kpi-value">
-            {kgStats?.total_nodes || 0} / {kgStats?.total_triples || 0}
-          </span>
-        </div>
-        <div className="oa-kpi-card">
-          <span className="oa-kpi-label">图谱商品 SKU / 子类目</span>
-          <span className="oa-kpi-value" style={{ color: 'var(--accent)' }}>
-            {kgStats?.sku_count || 110} / {kgStats?.sub_category_count || 22}
-          </span>
-        </div>
-        <div className="oa-kpi-card">
-          <span className="oa-kpi-label">累计导购检索与精准命中</span>
-          <span className="oa-kpi-value" style={{ color: 'var(--green)' }}>
-            {ragStats?.summary?.total_rag_queries || 0} ({ragStats?.summary?.exact_hits || 0} 命中)
-          </span>
-        </div>
-        <div className="oa-kpi-card">
-          <span className="oa-kpi-label">双路径松弛 / 平均耗时</span>
-          <span className="oa-kpi-value">
-            {ragStats?.summary?.relaxed_hits || 0} ({ragStats?.summary?.avg_rag_retrieve_ms ? `${ragStats.summary.avg_rag_retrieve_ms}ms` : '0.0ms'})
-          </span>
-        </div>
-      </section>
-
-      <section className="oa-asymmetric-row">
-        <div className="oa-panel">
-          <div className="oa-panel-header">
-            <h2 className="oa-panel-title">领域知识图谱实体节点分布 (HuigouDomainKG)</h2>
-            <span className="oa-status-tag blue">场景 {kgStats?.scene_count || 0} · 机理 {kgStats?.mechanism_count || 0}</span>
-          </div>
-          <div className="oa-list">
-            {nodeTypes.length === 0 ? (
-              <div className="oa-empty-card">
-                <div className="oa-empty-icon">—</div>
-                <div className="oa-empty-title">暂无图谱统计快照</div>
-              </div>
-            ) : (
-              nodeTypes.map(([ntype, count]) => (
-                <div key={ntype} className="oa-list-row" style={{ gridTemplateColumns: 'minmax(0, 1fr) auto', padding: '14px 18px' }}>
-                  <span style={{ fontWeight: 600, fontFamily: 'var(--font-mono)', fontSize: '13px', overflowWrap: 'anywhere' }}>{ntype}</span>
-                  <span className="oa-status-tag green">{count} 节点</span>
-                </div>
-              ))
+    <section className="oa-panel kg-distribution">
+      <div className="oa-panel-header">
+        <h2 className="oa-panel-title">{title} <span className="oa-caption">{entries.length} 类</span></h2>
+        {entries.length > 8 && (
+          <div className="oa-inline">
+            {!expanded && (
+              <select className="oa-select" aria-label={`${title}显示数量`}
+                value={limit} onChange={e => setLimit(Number(e.target.value))}>
+                <option value="8">Top 8</option>
+                <option value="10">Top 10</option>
+              </select>
             )}
+            <button type="button" className="oa-btn" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+              {expanded ? '收起' : '展开全部'}
+            </button>
           </div>
-        </div>
+        )}
+      </div>
+      {!entries.length && <Empty>暂无分布数据</Empty>}
+      {[...visible, ...extra].map(([name, count], index) => {
+        const focus = relations && focusRelations[name];
+        const tone = focus || (relations ? 'slate' : ['blue', 'teal', 'indigo'][index % 3]);
+        const pinned = index >= visible.length;
+        return (
+          <div className={`kg-bar-row ${pinned ? 'pinned' : ''}`} key={name}>
+            <code className={`oa-ellipsis ${focus || ''}`} title={name}>{name}</code>
+            <Meter value={count} max={maximum} tone={tone} />
+            <strong>{count}</strong>
+            <span className="oa-caption">{pinned ? '关注' : `#${index + 1}`}</span>
+          </div>
+        );
+      })}
+    </section>
+  );
+}
 
-        <div className="oa-panel">
-          <div className="oa-panel-header">
-            <h2 className="oa-panel-title">图谱因果关系与松弛拓扑边统计</h2>
-          </div>
-          <div className="oa-list">
-            {relationTypes.length === 0 ? (
-              <div className="oa-empty-card">
-                <div className="oa-empty-icon">—</div>
-                <div className="oa-empty-title">暂无关系拓扑数据</div>
-              </div>
-            ) : (
-              relationTypes.map(([rtype, count]) => (
-                <div key={rtype} className="oa-list-row" style={{ gridTemplateColumns: 'minmax(0, 1fr) auto', padding: '14px 18px' }}>
-                  <span style={{ fontWeight: 600, fontFamily: 'var(--font-mono)', fontSize: '13px', overflowWrap: 'anywhere' }}>{rtype}</span>
-                  <span className="oa-status-tag blue">{count} 条有向边</span>
-                </div>
-              ))
-            )}
-          </div>
-        </div>
+export default function KGRagLab({ ragStats, kgStats }) {
+  const rag = ragStats?.summary || {};
+  const rows = ragStats?.subcategory_breakdown || [];
+  return (
+    <>
+      <section className="oa-kpi-strip" aria-label="图谱与检索概览">
+        <Kpi label="图谱节点 / 三元组边" tone="blue">{kgStats?.total_nodes ?? '—'} / {kgStats?.total_triples ?? '—'}</Kpi>
+        <Kpi label="商品 SKU / 子类目">{kgStats?.sku_count ?? '—'} / {kgStats?.sub_category_count ?? '—'}</Kpi>
+        <Kpi label="场景 / 机理">{kgStats?.scene_count ?? '—'} / {kgStats?.mechanism_count ?? '—'}</Kpi>
+        <Kpi label="导购命中 / 双路径松弛" tip="硬约束无精确匹配时，分别尝试保留规格或保留预算。">
+          {rag.exact_hits ?? '—'} / {rag.relaxed_hits ?? '—'}
+        </Kpi>
       </section>
-
+      <div className="kg-charts">
+        <Distribution title="实体节点分布" data={kgStats?.node_types} />
+        <Distribution title="因果与松弛拓扑边" data={kgStats?.relation_types} relations />
+      </div>
       <section className="oa-panel">
         <div className="oa-panel-header">
-          <h2 className="oa-panel-title">子类目真实检索池分布与松弛统计</h2>
+          <h2 className="oa-panel-title">子类目检索与松弛分布</h2>
+          <span className="oa-caption">累计查询 {rag.total_rag_queries ?? '—'} 次 · 平均耗时 {number(rag.avg_rag_retrieve_ms, null, ' ms')}</span>
         </div>
-        <div className="oa-list">
-          {(ragStats?.subcategory_breakdown || []).length === 0 ? (
-            <div className="oa-empty-card">
-              <div className="oa-empty-icon">—</div>
-              <div className="oa-empty-title">暂无品类检索松弛记录</div>
-              <div className="oa-empty-desc">当用户在导购对话中提出预算与规格约束冲突时，系统将在此处自动呈现各子品类的精确命中与松弛触发率。</div>
-            </div>
-          ) : (
-            (ragStats?.subcategory_breakdown || []).map((sc) => (
-              <div key={sc.sub_category} className="oa-list-row" style={{ gridTemplateColumns: '1.2fr 1fr 1fr 1fr auto' }}>
-                <div>
-                  <div style={{ fontWeight: 700 }}>{sc.sub_category}</div>
-                  <div style={{ fontSize: '12px', color: 'var(--muted)' }}>累计查询: {sc.query_count || 0} 次</div>
-                </div>
-                <div>
-                  <span className="oa-status-tag green">松弛触发 {sc.relaxed_count || 0} 次</span>
-                </div>
-                <div>
-                  <span>平均耗时 {sc.avg_latency_ms || 0} ms</span>
-                </div>
-                <div style={{ fontWeight: 600, color: 'var(--accent)' }}>
-                  松弛率 {sc.query_count > 0 ? Math.round((sc.relaxed_count / sc.query_count) * 100) : 0}%
-                </div>
-              </div>
-            ))
-          )}
-        </div>
+        {!rows.length ? <Empty>暂无子类目检索记录</Empty> : (
+          <div className="oa-scroll kg-table-wrap">
+            <table className="oa-table kg-table">
+              <thead><tr><th>子类目</th><th>查询次数</th><th>松弛次数</th><th>平均耗时</th><th>松弛率</th></tr></thead>
+              <tbody>
+                {rows.map((row) => {
+                  const ratio = row.query_count > 0 && row.relaxed_count != null ? row.relaxed_count / row.query_count : null;
+                  return (
+                    <tr key={row.sub_category}>
+                      <th scope="row">{row.sub_category}</th>
+                      <td>{row.query_count}</td>
+                      <td>{row.relaxed_count}</td>
+                      <td>{number(row.avg_latency_ms, null, ' ms')}</td>
+                      <td><div className="kg-ratio"><Meter value={ratio} max={1} />{rate(ratio)}</div></td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
       </section>
-    </div>
+    </>
   );
 }

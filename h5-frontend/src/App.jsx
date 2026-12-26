@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import MessageBubble from './components/MessageBubble.jsx';
 import MemoryDrawer from './components/MemoryDrawer.jsx';
+import ReasoningInspectorPanel from './components/ReasoningInspectorPanel.jsx';
 import {
   IconBack,
   IconSearchBadge,
@@ -734,6 +735,12 @@ export default function App() {
                   m.id === assistantMsgId ? { ...m, followupPills: parsed?.pills || [] } : m
                 )
               );
+            } else if (currentEvent === 'telemetry') {
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === assistantMsgId ? { ...m, telemetry: parsed || null } : m
+                )
+              );
             }
           }
         }
@@ -919,7 +926,8 @@ export default function App() {
   const activeSheetItems = sheetTab === 'cart' ? CART_ITEMS : PURCHASED_ITEMS;
 
   return (
-    <div className="huigou-shell">
+    <div className="hg-workspace-frame">
+      <div className="huigou-shell">
       {/* 隐藏的系统相册与相机文件选择器（兼容 iOS Safari / Android Chrome / 微信 WebView / PC 浏览器） */}
       <input
         ref={albumInputRef}
@@ -1514,6 +1522,14 @@ export default function App() {
 
       {/* 居中轻提示 Toast */}
       {toastMsg && <div className="hg-toast">{toastMsg}</div>}
+      </div>
+
+      <ReasoningInspectorPanel
+        messages={messages}
+        sessionLedger={sessionLedger}
+        isStreaming={isStreaming}
+        onQuickPrompt={(q) => sendMessage(q)}
+      />
     </div>
   );
 }
