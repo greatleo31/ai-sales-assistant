@@ -175,6 +175,7 @@ export default function App() {
   const [sessionLedger, setSessionLedger] = useState(null);
   const [inputText, setInputText] = useState('');
   const [isStreaming, setIsStreaming] = useState(false);
+  const [streamingMsgId, setStreamingMsgId] = useState(null);
 
   // 仅在当前标签页 sessionStorage 持久化消息历史（保留最近 40 条 / 20 轮对话，关闭页面自动清除）
   useEffect(() => {
@@ -230,6 +231,7 @@ export default function App() {
       abortControllerRef.current = null;
     }
     setIsStreaming(false);
+    setStreamingMsgId(null);
   }, []);
 
   useEffect(() => {
@@ -373,6 +375,7 @@ export default function App() {
   const playSmoothText = (msgId, fullText, extraPatch = {}) => {
     stopCurrentStream();
     setIsStreaming(true);
+    setStreamingMsgId(msgId);
     let cursor = 0;
     const totalLen = fullText.length;
 
@@ -404,6 +407,7 @@ export default function App() {
       if (cursor >= totalLen) {
         activePacerRef.current = null;
         setIsStreaming(false);
+        setStreamingMsgId(null);
       } else {
         activePacerRef.current = requestAnimationFrame(tick);
       }
@@ -561,6 +565,7 @@ export default function App() {
     }
 
     setIsStreaming(true);
+    setStreamingMsgId(assistantMsgId);
 
     const controller = new AbortController();
     abortControllerRef.current = controller;
@@ -599,6 +604,7 @@ export default function App() {
       } else if (sseFinished) {
         activePacerRef.current = null;
         setIsStreaming(false);
+        setStreamingMsgId(null);
         setTimeout(() => {
           if (mainScrollRef.current) {
             const el = mainScrollRef.current;
@@ -770,6 +776,7 @@ export default function App() {
         activePacerRef.current = null;
       }
       setIsStreaming(false);
+      setStreamingMsgId(null);
 
       if (err.name === 'AbortError') {
         // 请求由用户主动点击停止或发生新请求，静默保留当前已输出内容
@@ -1114,7 +1121,9 @@ export default function App() {
               <MessageBubble
                 key={msg.id}
                 msg={msg}
-                isCurrentStreaming={isStreaming && idx === messages.length - 1}
+                isCurrentStreaming={
+                  isStreaming && (streamingMsgId ? msg.id === streamingMsgId : idx === messages.length - 1)
+                }
                 sessionId={sessionId}
                 onSendMessage={stableSendMessage}
                 onOpenSheet={openProductOrderSheet}
@@ -1548,6 +1557,7 @@ export default function App() {
         messages={messages}
         sessionLedger={sessionLedger}
         isStreaming={isStreaming}
+        streamingMsgId={streamingMsgId}
         onQuickPrompt={(q) => sendMessage(q)}
       />
     </div>

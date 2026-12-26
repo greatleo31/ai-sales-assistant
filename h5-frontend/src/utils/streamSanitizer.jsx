@@ -11,16 +11,16 @@ export function sanitizeCustomerStreamText(rawText, isStreaming = false) {
   if (!rawText) return '';
   let text = String(rawText);
 
-  // 1. 剥离内部协议标记与 SKU 出场定序锚点（支持流式未闭合前缀贪婪剥离，严禁跨行吞文）
+  // 1. 剥离内部协议标记与 SKU 出场定序锚点（仅吃同行水平空白，严禁跨 \r/\n 吞文或合并段落）
   if (isStreaming) {
     text = text.replace(/<\|FunctionCallBegin\|>[\s\S]*?(?:<\|FunctionCallEnd\|>|$)/g, '');
     text = text.replace(/<\|[A-Za-z0-9_]*$/g, '');
-    text = text.replace(/\s*\[\[(?:S(?:K(?:U(?::[^\n\]]*\]?)?)?)?)?$/g, '');
+    text = text.replace(/[ \t]*\[\[(?:S(?:K(?:U(?::[^\r\n\]]*\]?)?)?)?)?$/g, '');
   } else {
     text = text.replace(/<\|FunctionCallBegin\|>[\s\S]*?<\|FunctionCallEnd\|>/g, '');
   }
   text = text.replace(/<\|[A-Za-z0-9_]+?\|>/g, '');
-  text = text.replace(/\s*\[\[SKU:[^\n\]]+\]{1,2}/g, '');
+  text = text.replace(/[ \t]*\[\[SKU:[^\r\n\]]+\]{1,2}/g, '');
 
   // 2. HTML 换行与块级标签 -> 自然换行，其余 HTML 标签安全剥离
   text = text.replace(/<\s*br\s*\/?\s*>/gi, '\n');

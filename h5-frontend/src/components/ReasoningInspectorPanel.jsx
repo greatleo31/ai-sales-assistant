@@ -73,12 +73,14 @@ export default function ReasoningInspectorPanel({
   messages,
   sessionLedger,
   isStreaming,
+  streamingMsgId = null,
   onQuickPrompt,
 }) {
   const assistantTurns = useMemo(() => {
     const out = [];
     let lastUserText = '';
     for (const m of messages || []) {
+      if (!m || typeof m !== 'object') continue;
       if (m.role === 'user') {
         lastUserText = m.text || '';
       } else if (m.role === 'assistant') {
@@ -103,7 +105,11 @@ export default function ReasoningInspectorPanel({
       ? selectedIdx
       : assistantTurns.length - 1;
   const activeTurn = activeIdx >= 0 ? assistantTurns[activeIdx] : null;
-  const activeIsStreaming = Boolean(isStreaming && activeTurn && activeIdx === assistantTurns.length - 1);
+  const activeIsStreaming = Boolean(
+    isStreaming &&
+      activeTurn &&
+      (streamingMsgId ? activeTurn.id === streamingMsgId : activeIdx === assistantTurns.length - 1)
+  );
 
   const meta = activeTurn?.decisionMeta || null;
   const cards = activeTurn?.uiCards || {};
@@ -158,7 +164,12 @@ export default function ReasoningInspectorPanel({
     if (activeTurn.isPreset || activeTurn.presetType) return { label: '引导话术（免校验）', cls: '' };
     if (activeIsStreaming) return { label: '流式校验中…', cls: '' };
     if (activeTurn.groundingPatched) return { label: '补丁自愈完成', cls: 'amber' };
-    if (tel) return { label: '零幻觉一次直通', cls: 'green' };
+    const hasVerifiedTel = Boolean(
+      tel &&
+        typeof tel === 'object' &&
+        ('total_rtt_ms' in tel || 'prefix_cache_aligned' in tel || 'recall_channels' in tel)
+    );
+    if (hasVerifiedTel) return { label: '零幻觉一次直通', cls: 'green' };
     return { label: '未上报校验结果', cls: '' };
   }, [activeTurn, activeIsStreaming, tel]);
 
@@ -401,12 +412,12 @@ export default function ReasoningInspectorPanel({
                   <>
                     {kgCard.headline && <div className="hg-insp-headline">{kgCard.headline}</div>}
                     <div className="hg-insp-chip-row">
-                      {(kgCard.derived_requirements_zh || []).slice(0, 3).map((r, i) => (
+                      {(kgCard.derived_requirements_zh || []).filter(Boolean).slice(0, 3).map((r, i) => (
                         <span key={`dr-${i}`} className="hg-insp-chip green">✓ {r}</span>
                       ))}
-                      {(kgCard.excluded_items_zh || kgCard.excluded_rules || []).slice(0, 3).map((ex, i) => (
+                      {(kgCard.excluded_items_zh || kgCard.excluded_rules || []).filter(Boolean).slice(0, 3).map((ex, i) => (
                         <span key={`ke-${i}`} className="hg-insp-chip red">
-                          ✕ {typeof ex === 'string' ? ex : ex.label || ex.value}
+                          ✕ {typeof ex === 'string' ? ex : ex?.label || ex?.value || ''}
                         </span>
                       ))}
                     </div>
@@ -468,7 +479,7 @@ export default function ReasoningInspectorPanel({
               </div>
               <div className="hg-insp-ledger-rows">
                 <div className="hg-insp-ledger-line">
-                  <span className="hg-insp-kv-k">活跃锁定类目</span>
+                  <span className="hg-insp-kv-k">{isOrderFlow ? '暂存选品账本' : '活跃锁定类目'}</span>
                   <span className="hg-insp-chip blue">
                     {ledger?.locked_sub_category ? (SUB_CAT_ZH[ledger.locked_sub_category] || ledger.locked_sub_category) : '未锁定'}
                   </span>
