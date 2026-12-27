@@ -632,6 +632,13 @@ class ConstraintExtractor:
                 lambda m: int(m.group(1)),
             )
 
+        elif spec_key == "battery_mp3_h":
+            if re.search(r"mp3|本地|游泳|水下", norm_q, re.I) and not re.search(r"蓝牙(?:模式)?\s*(?:续航)?\s*(?:至少|不低于|>=|≥)?\s*\d", norm_q, re.I):
+                _collect(
+                    re.compile(r"(?:续航|播放|mp3)[^。；，,]{0,10}?(?<!\d)(\d{1,2}(?:\.\d+)?)\s*(?:h|小时)", re.I),
+                    lambda m: _cast_spec_number(float(m.group(1)), is_integer=is_integer),
+                )
+
         elif spec_key == "concentration_pct":
             _collect(
                 re.compile(r"(?<!\d)(\d+(?:\.\d+)?)\s*%"),

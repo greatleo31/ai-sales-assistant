@@ -99,6 +99,30 @@ class CandidateLockManager:
             if c_size is not None and float(c_size) < float(req_size):
                 return False
 
+        # 3.1 通用排除项、数值/枚举硬约束与候选枚举集（防止粘性保留已违规的历史商品）
+        specs = card.get("specs") or {}
+        excl_specs = constraints.get("excluded_specs")
+        if isinstance(excl_specs, dict) and excl_specs:
+            if any(specs.get(ek) in (evs or ()) for ek, evs in excl_specs.items()):
+                return False
+        hard_cs = constraints.get("hard_constraints") or ()
+        if hard_cs:
+            from app.services.multimodal_rag import compare_spec_value
+
+            for hc in hard_cs:
+                if not isinstance(hc, dict):
+                    continue
+                k = hc.get("key")
+                if not k or k == "final_price":
+                    continue
+                actual = specs.get(k)
+                if actual is None or not compare_spec_value(actual, hc.get("op", "=="), hc.get("value")):
+                    return False
+        enum_sets = constraints.get("candidate_enum_sets")
+        if isinstance(enum_sets, dict) and enum_sets:
+            if any(specs.get(ek) not in (av or ()) for ek, av in enum_sets.items()):
+                return False
+
         # 4. 软属性匹配（如场景）
         scenes = set(constraints.get("scenes") or [])
         if scenes:
@@ -139,6 +163,15 @@ class CandidateLockManager:
             return new_retrieved_cards, CandidateDiffMeta(
                 action="INITIAL_LOCK",
                 added_sku_ids=[c.get("sku_id", "") for c in new_retrieved_cards if c.get("sku_id")],
+            )
+
+        # 多轮代词/序数/比价追问已由编排器确定性锁定与定序时，尊重上游锁定结果不被历史粘性顺序覆盖
+        if constraints.get("locked_sku_ids") and new_retrieved_cards:
+            locked_cards = new_retrieved_cards[: cls.DEFAULT_CAPACITY]
+            locked_ids = [c.get("sku_id", "") for c in locked_cards if c.get("sku_id")]
+            return locked_cards, CandidateDiffMeta(
+                action="SINGLETON_FOCUS" if len(locked_cards) == 1 else "STICKY_REFINE",
+                retained_sku_ids=locked_ids,
             )
 
         # Case 2: 单品精准聚焦 (Singleton Truncation)
