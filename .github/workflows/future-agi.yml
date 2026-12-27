@@ -1,0 +1,70 @@
+name: Future AGI isolation and compatibility
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  future-agi:
+    name: ${{ matrix.profile }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - profile: py310-compat
+            python: "3.10"
+          - profile: py312-ecs-minimal
+            python: "3.12"
+          - profile: py313-full-gate
+            python: "3.13"
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      HG_FI_MODE: "off"
+      HG_FI_AGENTCC_ENABLED: "false"
+      RERANK_ENABLED: "false"
+      LLM_PROTOCOL: chat
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+      - name: Install project runtime
+        if: matrix.profile != 'py312-ecs-minimal'
+        run: python -B -m pip install -r requirements.txt
+      - name: Install only the offline ECS runtime
+        if: matrix.profile == 'py312-ecs-minimal'
+        run: |
+          grep -Ei '^(fastapi|uvicorn|httpx|pydantic|tiktoken|PyJWT|pillow|python-dotenv)>=' requirements.txt > "$RUNNER_TEMP/ecs.txt"
+          python -B -m pip install -r "$RUNNER_TEMP/ecs.txt"
+          python -B -c "import importlib.util as u; assert not any(u.find_spec(n) for n in ('numpy', 'opentelemetry', 'fi', 'fi_instrumentation'))"
+      - name: Compile Future AGI sources in memory
+        run: |
+          python -B - <<'PY'
+          from pathlib import Path
+          for path in [Path('app/core/llm_gateway.py'), *Path('app/future_agi').rglob('*.py'),
+                       *Path('scripts').glob('fi_*.py'), *Path('scripts').glob('test_fi_*.py')]:
+              compile(path.read_bytes(), str(path), 'exec')
+          PY
+      - name: Validate deployment without Docker
+        shell: pwsh
+        run: ./deploy/future-agi/up.ps1 -ValidateOnly
+      - name: ECS import isolation and gateway regression
+        if: matrix.profile == 'py312-ecs-minimal'
+        run: |
+          python -B scripts/fi_doctor.py --profile ecs --offline --assert-no-optional-deps
+          python -B -m unittest scripts.test_fi_observe scripts.test_fi_gateway
+      - name: Run all Future AGI suites
+        if: matrix.profile != 'py312-ecs-minimal'
+        run: python -B -m unittest discover -s scripts -p "test_fi_*.py"
+      - name: Offline core8 simulation and self-tests
+        if: matrix.profile == 'py313-full-gate'
+        run: |
+          python -B scripts/fi_simulate.py --suite core8 --target orchestrator --mode fsm --offline --out "$RUNNER_TEMP/core8"
+          python -B scripts/fi_dataset.py selftest --offline --synthetic --strict-pii
+          python -B scripts/fi_optimize.py selftest --offline --assert-prefix --assert-volatile-last

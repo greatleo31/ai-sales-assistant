@@ -1,0 +1,14 @@
+{
+  "repository": "https://github.com/future-agi/future-agi.git",
+  "tag": "v1.68.2",
+  "compose_file": "docker-compose.yml",
+  "compose_sha256": "8e87361e8fcc3c326f55930c5f9b70ed1b71a8cf490f5fdd204fe828cf17bf49",
+  "images": {
+    "app": {"name": "futureagi/standalone:v1.68.2", "digest": null},
+    "postgres": {"name": "postgres:16", "digest": null},
+    "clickhouse": {"name": "clickhouse/clickhouse-server:25.3-alpine", "digest": null}
+  },
+  "ports": {"18000": 8000, "13000": 3000, "4318": 4318, "4317": 4317, "8090": 8080, "9005": 9005},
+  "min_docker_memory_mib": 4096,
+  "forbidden_host_ports": [8000]
+}

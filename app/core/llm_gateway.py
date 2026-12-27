@@ -12,10 +12,12 @@ import json
 import logging
 import re
 import time
+from contextlib import aclosing
 from dataclasses import dataclass, field
-from typing import Any, AsyncGenerator, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, AsyncGenerator, Dict, List, Optional
 
-from mmsp import AutoLLMClient, MMSPError
+if TYPE_CHECKING:
+    from mmsp import AutoLLMClient
 
 from app.config import settings
 
@@ -32,22 +34,38 @@ class CircuitBreaker:
     state: str = "CLOSED"
     failure_count: int = 0
     last_failure_ts: float = 0.0
+    _half_open_in_flight: bool = field(default=False, init=False, repr=False)
+
+    def can_attempt(self) -> bool:
+        if self.state == "CLOSED":
+            return True
+        if self.state == "OPEN":
+            return (time.monotonic() - self.last_failure_ts) >= self.recovery_timeout_sec
+        return not self._half_open_in_flight
 
     def allow_request(self) -> bool:
         if self.state == "CLOSED":
             return True
         if self.state == "OPEN":
-            if (time.monotonic() - self.last_failure_ts) >= self.recovery_timeout_sec:
-                self.state = "HALF_OPEN"
-                return True
+            if time.monotonic() - self.last_failure_ts < self.recovery_timeout_sec:
+                return False
+            self.state = "HALF_OPEN"
+        if self._half_open_in_flight:
             return False
+        self._half_open_in_flight = True
         return True
 
+    def release_probe(self) -> None:
+        if self.state == "HALF_OPEN":
+            self._half_open_in_flight = False
+
     def record_success(self) -> None:
+        self._half_open_in_flight = False
         self.failure_count = 0
         self.state = "CLOSED"
 
     def record_failure(self) -> None:
+        self._half_open_in_flight = False
         self.failure_count += 1
         self.last_failure_ts = time.monotonic()
         if self.state == "HALF_OPEN" or self.failure_count >= self.failure_threshold:
@@ -98,13 +116,71 @@ class EWMALatencyRouter:
             ewma_latency_ms=250.0,
         )
         self.nodes: List[LLMGatewayNode] = [self.primary_node, self.fallback_node]
+        try:
+            from app.future_agi.settings import get_settings
+
+            fi_cfg = get_settings()
+        except (ImportError, ValueError, OSError):
+            fi_cfg = None
+        self.agentcc_node = LLMGatewayNode(
+            name="agentcc-openai-chat",
+            protocol="agentcc-openai-chat",
+            url=fi_cfg.agentcc_base_url if fi_cfg else "",
+            api_key=fi_cfg.agentcc_api_key if fi_cfg else "",
+            model=(fi_cfg.agentcc_model if fi_cfg else "") or settings.llm_primary_model,
+            enabled=bool(fi_cfg and fi_cfg.agentcc_enabled and fi_cfg.agentcc_base_url
+                         and fi_cfg.agentcc_api_key),
+            ewma_latency_ms=480.0,
+        )
+
+    def select_text_node(
+        self, *, allow_remote_llm: bool, has_image: bool, agentcc_eligible: bool = False,
+    ) -> LLMGatewayNode | None:
+        if not allow_remote_llm:
+            return None
+        primary = self.primary_node
+        if primary.enabled and primary.api_key and primary.breaker.allow_request():
+            return primary
+        if has_image:
+            return None
+        fallback = self.fallback_node
+        if fallback.enabled and fallback.api_key and fallback.breaker.allow_request():
+            return fallback
+        node = self.agentcc_node
+        if agentcc_eligible and node.enabled and node.api_key:
+            from app.future_agi.settings import is_allowed_endpoint
+
+            if is_allowed_endpoint(node.url, has_credentials=True) and node.breaker.allow_request():
+                return node
+        return None
 
     def select_node(self) -> LLMGatewayNode:
-        candidates = [n for n in self.nodes if n.enabled and n.breaker.allow_request()]
+        candidates = [n for n in self.nodes if n.enabled and n.breaker.can_attempt()]
         if not candidates:
             return self.primary_node
         candidates.sort(key=lambda n: n.ewma_latency_ms)
-        return candidates[0]
+        for node in candidates:
+            if node.breaker.allow_request():
+                return node
+        return self.primary_node
+
+
+async def _timed_events(stream, timeout_sec: float):
+    """One deadline per MMSP attempt, including all chunks, on Python 3.10."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout_sec
+    iterator = aiter(stream)
+    try:
+        while True:
+            try:
+                event = await asyncio.wait_for(anext(iterator), deadline - loop.time())
+            except StopAsyncIteration:
+                return
+            yield event
+    finally:
+        close = getattr(iterator, "aclose", None)
+        if close is not None:
+            await close()
 
 
 class MMSPLLMGateway:
@@ -119,6 +195,8 @@ class MMSPLLMGateway:
         api_key: str,
         client_type: str = "mmsp",
     ) -> AutoLLMClient:
+        from mmsp import AutoLLMClient
+
         clean_base = (base_url or settings.llm_primary_base_url).rstrip("/")
         if clean_base.endswith("/responses") or clean_base.endswith("/chat/completions"):
             clean_base = clean_base.rsplit("/", 1)[0]
@@ -191,8 +269,9 @@ class MMSPLLMGateway:
         emitted_any = False
         for attempt in range(2):
             try:
-                async with asyncio.timeout(timeout_sec):
-                    async for ev in client.streaming_response(messages=uni_messages, config=config):
+                stream = client.streaming_response(messages=uni_messages, config=config)
+                async with aclosing(_timed_events(stream, timeout_sec)) as events:
+                    async for ev in events:
                         ev_type = ev.get("event_type")
                         if ev_type == "delta":
                             for item in ev.get("content_items") or []:
@@ -216,11 +295,11 @@ class MMSPLLMGateway:
                                 },
                             }
                 break
-            except (MMSPError, asyncio.TimeoutError, Exception) as exc:
+            except Exception:
                 if attempt == 0 and not emitted_any:
                     await asyncio.sleep(0.2)
                     continue
-                raise exc
+                raise
 
     async def analyze_image_mmsp(
         self,
@@ -255,8 +334,9 @@ class MMSPLLMGateway:
         config: Dict[str, Any] = {"thinking_level": "none", "max_tokens": 360}
         try:
             parts: List[str] = []
-            async with asyncio.timeout(timeout_sec):
-                async for ev in client.streaming_response(messages=uni_messages, config=config):
+            stream = client.streaming_response(messages=uni_messages, config=config)
+            async with aclosing(_timed_events(stream, timeout_sec)) as events:
+                async for ev in events:
                     if ev.get("event_type") == "delta":
                         for it in ev.get("content_items") or []:
                             if it.get("type") == "text.delta" and it.get("text"):
@@ -291,8 +371,9 @@ class MMSPLLMGateway:
         uni_messages = [{"role": "user", "content_items": [{"type": "text.done", "text": text.strip()}]}]
         config = {"embedding_config": {"dimensions": dimensions}}
         try:
-            async with asyncio.timeout(timeout_sec):
-                async for ev in client.streaming_response(messages=uni_messages, config=config):
+            stream = client.streaming_response(messages=uni_messages, config=config)
+            async with aclosing(_timed_events(stream, timeout_sec)) as events:
+                async for ev in events:
                     if ev.get("event_type") == "delta":
                         for it in ev.get("content_items") or []:
                             if it.get("type") == "embedding.done":

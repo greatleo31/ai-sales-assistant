@@ -13,7 +13,9 @@ FastAPI 应用主入口 (app/main.py)
 from __future__ import annotations
 
 import json
+import logging
 import secrets
+from contextlib import aclosing, asynccontextmanager
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
@@ -26,6 +28,9 @@ from pydantic import BaseModel, Field, field_validator
 
 from app.config import DATA_DIR, ROOT_DIR, settings
 from app.core.chat_orchestrator import ShoppingAgentOrchestrator
+from app.future_agi.observe import get_observer
+from app.future_agi.settings import get_settings
+from app.future_agi.stream_response import wrap_sse_stream
 from app.core.rate_limiter import (
     admin_login_rate_limiter,
     enforce_rate_limit,
@@ -58,7 +63,26 @@ IMAGES_DIR: Path = DATA_DIR / "images"
 H5_DIST_DIR: Path = ROOT_DIR / "h5-frontend" / "dist"
 ADMIN_DIST_DIR: Path = ROOT_DIR / "admin-frontend" / "dist"
 
+
+class _ClosingStreamingResponse(StreamingResponse):
+    async def stream_response(self, send: Any) -> None:
+        # ASGI send can fail while the generator is suspended at a yield.
+        async with aclosing(self.body_iterator):
+            await super().stream_response(send)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    observer = get_observer()
+    await observer.start()
+    try:
+        yield
+    finally:
+        await observer.shutdown(timeout_sec=2.0)
+
+
 app = FastAPI(
+    lifespan=lifespan,
     title="Huigou AI Sales Assistant (惠购原生多模态电商导购 Agent)",
     description="System One (Jev) 门控 + 确定性硬约束预过滤 + BM25/halfvec(1024)/RRF 混合检索 + 双路径约束松弛 + 272K 状态机",
     version="2026.10.m6",
@@ -147,6 +171,34 @@ app.mount(
 # 全局单例状态机编排器与统计分析服务
 orchestrator = ShoppingAgentOrchestrator()
 analytics_service = get_admin_analytics_service()
+
+
+def _mount_observe_control() -> None:
+    if not get_settings().admin_enabled:
+        return
+    from importlib.util import find_spec
+
+    observer = get_observer()
+    first_route = len(app.router.routes)
+    try:
+        try:
+            from app.future_agi.control import build_router
+        except ModuleNotFoundError as exc:
+            if exc.name != "app.future_agi.control" or find_spec("app.future_agi.control") is not None:
+                raise
+            observer.control_plane_status = "not_installed"
+            return
+        router = build_router(analytics=analytics_service, observability=observer,
+                              sanitize_url=_sanitize_gateway_url)
+        app.include_router(router)
+        observer.control_plane_status = "loaded"
+    except Exception:
+        del app.router.routes[first_route:]
+        observer.control_plane_status = "CONTROL_PLANE_LOAD_ERROR"
+        logging.getLogger(__name__).error("CONTROL_PLANE_LOAD_ERROR")
+
+
+_mount_observe_control()
 
 
 def _extract_client_ip(request: Request) -> str:
@@ -619,8 +671,8 @@ async def chat_stream_endpoint(req: ChatStreamRequest, request: Request) -> Stre
         enable_long_term_memory=req.enable_long_term_memory,
         enable_kg_reasoning=req.enable_kg_reasoning,
     )
-    streaming_resp = StreamingResponse(
-        sse_generator,
+    streaming_resp = _ClosingStreamingResponse(
+        wrap_sse_stream(sse_generator),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",

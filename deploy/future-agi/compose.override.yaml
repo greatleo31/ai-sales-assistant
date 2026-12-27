@@ -1,0 +1,24 @@
+services:
+  app:
+    # up.ps1 passes the dedicated --env-file for Compose interpolation.
+    env_file: !override []
+    ports: !override
+      - "127.0.0.1:${BACKEND_PORT:-18000}:8000"
+      - "127.0.0.1:${FRONTEND_PORT:-13000}:3000"
+      - "127.0.0.1:${FI_COLLECTOR_OTLP_HTTP_PORT:-4318}:4318"
+      - "127.0.0.1:${FI_COLLECTOR_OTLP_PORT:-4317}:4317"
+      - "127.0.0.1:${AGENTCC_GATEWAY_PORT:-8090}:8080"
+      - "127.0.0.1:${MINIO_API_PORT:-9005}:9005"
+    environment:
+      APP_URL: "127.0.0.1:${FRONTEND_PORT:-13000}"
+      VITE_HOST_API: "http://127.0.0.1:${BACKEND_PORT:-18000}"
+      FI_COLLECTOR_PUBLIC_URL: "http://127.0.0.1:${FI_COLLECTOR_OTLP_HTTP_PORT:-4318}"
+      MINIO_URL: "http://127.0.0.1:${MINIO_API_PORT:-9005}"
+      ANONYMIZED_TELEMETRY: "false"
+      FUTURE_AGI_TELEMETRY_DISABLED: "true"
+      OTEL_ENABLED: "false"
+      USAGE_EVENTS_ENABLED: "false"
+  postgres:
+    ports: !override []
+  clickhouse:
+    ports: !override []
