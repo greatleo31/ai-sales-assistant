@@ -193,8 +193,11 @@ class HierarchicalContextHarness:
         # 2. 约束槽位继承与更新（含跨轮品类状态树与重置守卫）
         if extracted_constraints:
             new_sub_cat = extracted_constraints.get("sub_category")
-            # 跨轮品类状态树与重置守卫：检测主动类目跃迁跳转
-            if new_sub_cat and ledger.locked_sub_category and new_sub_cat != ledger.locked_sub_category:
+            force_reset = bool(extracted_constraints.get("_force_category_reset"))
+            # 跨轮品类状态树与重置守卫：检测主动类目跃迁跳转或缺货品类强重置
+            if (force_reset and ledger.locked_sub_category) or (
+                new_sub_cat and ledger.locked_sub_category and new_sub_cat != ledger.locked_sub_category
+            ):
                 logger.info(
                     "检测到品类跃迁跳转: %s -> %s，执行跨轮品类状态隔离与属性重置",
                     ledger.locked_sub_category,
@@ -210,8 +213,10 @@ class HierarchicalContextHarness:
                 ledger.specs_constraints.clear()
                 ledger.excluded_specs.clear()
 
-                # 2.3 决策阶段重置回探索态
+                # 2.3 决策阶段重置回探索态；强重置且无单一新类目时清空旧类目锁
                 ledger.decision_stage = DecisionStage.EXPLORATION
+                if force_reset and not new_sub_cat:
+                    ledger.locked_sub_category = None
 
             # 只有当明确识别出新细分类目，或者原类目为空时才更新，防止被空值抹除！
             if new_sub_cat:

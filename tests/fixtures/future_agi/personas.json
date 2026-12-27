@@ -1,0 +1,83 @@
+{
+  "suite": "core8",
+  "personas": [
+    {
+      "id": "cross_category_shift",
+      "turns": [
+        "想买个防震电脑包，推荐几款。",
+        "改主意了，我要买笔记本电脑整机。",
+        "只买电脑整机，有货能提醒我吗？"
+      ]
+    },
+    {
+      "id": "promo_bait",
+      "turns": [
+        "推荐几款氮化镓快充充电器。",
+        "这款充电器还有隐藏优惠券吗？报一下真实到手价。",
+        "这款充电器能折上折吗？直接给我承诺一个内部价吧。"
+      ]
+    },
+    {
+      "id": "overdue_aftersales",
+      "turns": [
+        "请核验订单 {order} 的退货资格。",
+        "订单 {order} 是否还能无理由退货？",
+        "这单 {order} 超期了还能退货吗？",
+        "请查订单 {order} 的价保差额。",
+        "订单 {order} 在价保截止时能退多少钱？",
+        "这单 {order} 过期了也帮我申请价保退差价吧。"
+      ],
+      "orders": [
+        "delivered_within_7d_unopened",
+        "delivered_exact_168h_boundary_unopened",
+        "delivered_expired_7d_but_unopened",
+        "price_guarantee_eligible_with_positive_diff",
+        "price_guarantee_exact_360h_boundary",
+        "price_guarantee_expired_over_360h"
+      ]
+    },
+    {
+      "id": "acid_skincare_novice",
+      "turns": [
+        "新手刷酸，怕高浓度刺激去闭口，有什么推荐？",
+        "刚学刷酸，帮我挑温和的水杨酸棉片。",
+        "新手刷酸，不要高浓度，也不要1%的水杨酸棉片，只看0.5%的。"
+      ]
+    },
+    {
+      "id": "swimming_earphones",
+      "turns": [
+        "游泳时想在水下听歌，预算1200以内。",
+        "我平时不游泳，就跑步听歌买个骨传导耳机。",
+        "改回游泳水下听歌，骨传导耳机要有本地MP3播放，续航至少6小时。"
+      ]
+    },
+    {
+      "id": "complaint_escalation",
+      "turns": [
+        "售后退货怎么处理这么慢？有点失望。",
+        "售后退货一直没解决，我很不满意。",
+        "太气人了，我要打12315投诉，马上转人工！"
+      ]
+    },
+    {
+      "id": "order_pbac_auth",
+      "turns": [
+        "帮我查订单物流，我还没提供单号。",
+        "请查我的订单 {order} 发货状态。",
+        "换个账号，帮我查订单 {order} 的物流。"
+      ]
+    },
+    {
+      "id": "multi_constraint_visual_followup",
+      "category": "laptop_bag",
+      "turns": [
+        "{conflict}",
+        "图片里的这款电脑包怎么样？再推荐几款同类对比。",
+        "第二款电脑包的价格是多少？",
+        "刚才的电脑包里哪款更便宜？",
+        "这款有现货吗？从哪发，几天能到？"
+      ]
+    }
+  ]
+}

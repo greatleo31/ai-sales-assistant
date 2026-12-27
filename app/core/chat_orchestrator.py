@@ -25,9 +25,14 @@ import re
 import sqlite3
 import time
 import uuid
+from contextlib import aclosing
+from copy import deepcopy
 from typing import Any, AsyncGenerator, Dict, List, Optional
 
 from app.config import settings
+from app.future_agi.contracts import AgentCCPolicyDenied, EvidenceSink, Outcome
+from app.future_agi.observe import TurnHandle, get_observer
+from app.future_agi.settings import get_settings
 from app.core.candidate_lock import (
     CandidateDiffMeta,
     CandidateLockManager,
@@ -103,7 +108,7 @@ def get_session_last_recommendations(
 
     # 2. SQLite 历史审计日志查询
     try:
-        conn = sqlite3.connect("data/admin_analytics.db", timeout=3.0)
+        conn = sqlite3.connect(str(analytics_service.db_path), timeout=3.0)
         cur = conn.cursor()
         row = cur.execute(
             "SELECT top_skus_json, ui_cards_json, sub_category, primary_intent, user_query FROM chat_audit_logs "
@@ -187,6 +192,46 @@ def format_sse_event(event: str, data: Any) -> str:
 # ============================================================================
 # 3. 272K 全量对话状态机与多事件 SSE 编排器
 # ============================================================================
+class _ChatObservation:
+    """One generator owns this state, even when different tasks consume its frames."""
+
+    def __init__(self, turn: TurnHandle, sink: EvidenceSink | None):
+        self.turn = turn
+        self.sink = sink
+        self.outcome: Outcome = "ok"
+        self.counts: dict[str, int] = {}
+
+    def tool(self, fn, **kwargs):
+        name = getattr(fn, "__name__", "order_tool")
+        self.counts[name] = self.counts.get(name, 0) + 1
+        return fn(**kwargs)
+
+    def evidence(self, meta, *, guard_passed, patch_action, ledger=None,
+                 rag_result=None, order_result=None, aftersales_result=None):
+        if self.sink is None:
+            return
+        try:
+            self.sink(deepcopy({
+                "message_id": meta["message_id"], "trace_id": self.turn.trace_id,
+                "tool_call_count": sum(self.counts.values()), "tool_counts": self.counts,
+                "guard_passed": guard_passed, "patch_action": patch_action,
+                "ledger": ledger, "decision_meta": meta, "rag_result": rag_result,
+                "order_result": order_result, "aftersales_result": aftersales_result,
+            }))
+        except Exception:
+            logger.warning("EVIDENCE_SINK_ERROR")
+
+    def record(self, **kwargs):
+        span = self.turn.start_child("analytics.record", "CHAIN")
+        try:
+            analytics_service.record_chat_turn(**kwargs)
+        except Exception:
+            span.end("error")
+            logger.warning("CHAT_AUDIT_WRITE_ERROR")
+        else:
+            span.end()
+
+
 class ShoppingAgentOrchestrator:
     """
     电商导购 Agent 核心状态机 (`chat_orchestrator.py`)：
@@ -263,7 +308,7 @@ class ShoppingAgentOrchestrator:
         self,
         image_base64: str,
         user_query: str,
-        node: LLMGatewayNode,
+        node: Optional[LLMGatewayNode],
         allow_remote_llm: bool = True,
     ) -> Dict[str, Any]:
         """
@@ -304,7 +349,7 @@ class ShoppingAgentOrchestrator:
             pass
 
         # Step B: 调用 MMSP (deepseek-flash) 原生多模态接口进行结构化视觉理解
-        if allow_remote_llm and node.api_key:
+        if allow_remote_llm and node is not None and node.api_key:
             vision_prompt = (
                 "你是惠购官方首席选品顾问的原生视觉识别模块。请仔细观察用户上传的图片，并结合用户的文字提问："
                 f"「{user_query}」\n"
@@ -462,14 +507,15 @@ class ShoppingAgentOrchestrator:
     ) -> AsyncGenerator[Dict[str, Any], None]:
         """统一委托给 MMSP 网关执行异步流式生成。"""
         msgs = list(messages_list[1:] if (messages_list and messages_list[0].get('role') == 'system') else (messages_list or [{'role': 'user', 'content': input_text}]))
-        async for ev in self.mmsp_gateway.stream_chat_mmsp(
+        async with aclosing(self.mmsp_gateway.stream_chat_mmsp(
             node=node,
             static_prefix=instructions,
             messages_list=msgs,
             image_data_url=image_data_url,
             timeout_sec=timeout_sec,
-        ):
-            yield ev
+        )) as events:
+            async for ev in events:
+                yield ev
 
     async def stream_chat(
         self,
@@ -489,6 +535,7 @@ class ShoppingAgentOrchestrator:
         user_id: Optional[str] = None,
         enable_long_term_memory: bool = True,
         enable_kg_reasoning: bool = True,
+        evidence_sink: EvidenceSink | None = None,
     ) -> AsyncGenerator[str, None]:
         """
         执行全链路状态机并按序 yield 标准 SSE 帧：
@@ -499,6 +546,47 @@ class ShoppingAgentOrchestrator:
           5. `event: telemetry`
           6. `event: done`
         """
+        turn = get_observer().begin_turn(attrs={"huigou.has_image": bool(image_base64)})
+        observation = _ChatObservation(turn, evidence_sink)
+        try:
+            async with aclosing(self._stream_chat(
+                observation, query, session_id, history, refresh_jev, allow_remote_llm,
+                allow_remote_embedding, retrieval_mode, tenant_id, client_ip, user_agent,
+                image_base64, current_user, strict_pbac, user_id, enable_long_term_memory,
+                enable_kg_reasoning,
+            )) as events:
+                async for frame in events:
+                    yield frame
+        except BaseException as exc:
+            observation.outcome = (
+                "cancelled" if isinstance(exc, (asyncio.CancelledError, GeneratorExit)) else "error"
+            )
+            raise
+        finally:
+            turn.finish(observation.outcome)
+
+    async def _stream_chat(
+        self,
+        observation: _ChatObservation,
+        query: str,
+        session_id: str = "default-session",
+        history: Optional[List[Dict[str, str]]] = None,
+        refresh_jev: bool = False,
+        allow_remote_llm: bool = True,
+        allow_remote_embedding: bool = False,
+        retrieval_mode: str = "hybrid_rrf",
+        tenant_id: str = "platform_huigou",
+        client_ip: str = "127.0.0.1",
+        user_agent: str = "Mozilla/5.0",
+        image_base64: Optional[str] = None,
+        current_user: Optional[Dict[str, Any]] = None,
+        strict_pbac: bool = False,
+        user_id: Optional[str] = None,
+        enable_long_term_memory: bool = True,
+        enable_kg_reasoning: bool = True,
+    ) -> AsyncGenerator[str, None]:
+        turn = observation.turn
+        input_span = turn.start_child("guard.input_pii", "GUARDRAIL")
         t_start = time.perf_counter()
         ttft_ms: Optional[float] = None
         clean_query = (query or "").strip()
@@ -538,7 +626,13 @@ class ShoppingAgentOrchestrator:
         emotion_sig = EmotionTracker.detect(conv_history, clean_query)
         entities = EntityTracker.extract(conv_history, clean_query)
 
-        if input_guard.action == GuardAction.BLOCK:
+        blocked = input_guard.action == GuardAction.BLOCK
+        input_span.set_attributes({"huigou.guard.pii_count": len(pii_mapping),
+                                   "huigou.guard.blocked": blocked})
+        input_span.end("blocked" if blocked else "ok")
+        if blocked:
+            observation.outcome = "blocked"
+            turn.set_attributes({"huigou.guard.blocked": True})
             # 话题衰减：物理斩断旧品类与商品缓存，杜绝越界/黑客探测后在后续轮次强推旧品类
             _SESSION_RECOMMENDED_CACHE.pop(session_id, None)
             # 输入触发 Prompt 注入或违法违禁词，Fail-Closed 安全阻断并输出完整 6 类 SSE 事件
@@ -636,8 +730,10 @@ class ShoppingAgentOrchestrator:
                 "vision_recognized_item": None,
                 "vision_scene_type": None,
             }
+            blocked_telemetry.update(turn.telemetry())
+            observation.evidence(blocked_meta, guard_passed=False, patch_action="block")
             yield format_sse_event("telemetry", blocked_telemetry)
-            analytics_service.record_chat_turn(
+            observation.record(
                 message_id=message_id,
                 session_id=session_id,
                 tenant_id=tenant_id,
@@ -657,6 +753,7 @@ class ShoppingAgentOrchestrator:
         # ====================================================================
         yield format_sse_event("agent_status", {"status": "analyzing", "text": "惠购小助手正在理解您的需求与偏好..."})
 
+        router_span = turn.start_child("router.jev_supply_gate", "CHAIN")
         current_ledger = self.memory_store.load_ledger(session_id)
         extracted = self.extractor.extract(clean_query)
         applied_prefs: List[str] = []
@@ -880,28 +977,35 @@ class ShoppingAgentOrchestrator:
 
         yield format_sse_event("agent_status", {"status": "retrieving", "text": "惠购小助手正在检索自营库存与履约时效..."})
 
-        jev_task = asyncio.create_task(
-            self.jev_router.evaluate_async(
-                state=clean_query,
-                messages=conv_history,
-                refresh=refresh_jev,
-            )
-        )
-        # 仅在 IN_CATALOG 时并发执行 RAG 预检索；OUT_OF_CATALOG / AMBIGUOUS_EXPLORE 直接短路跳过无锁全库检索
-        if supply_decision.coverage == "in_catalog":
-            rag_pre_task = asyncio.create_task(
-                self.rag_engine.search_async(
-                    query=effective_rag_query,
-                    extracted_constraints=extracted,
-                    mode=retrieval_mode,
-                    allow_remote_embedding=allow_remote_embedding,
+        router_span.set_attributes({"huigou.supply.coverage": supply_decision.coverage})
+        rag_pre_task = None
+        jev_task = asyncio.create_task(self.jev_router.evaluate_async(
+            state=clean_query, messages=conv_history, refresh=refresh_jev,
+        ))
+        try:
+            if supply_decision.coverage == "in_catalog":
+                rag_span = turn.start_child("retriever.multimodal_rag_kg", "RETRIEVER")
+                rag_pre_task = asyncio.create_task(self.rag_engine.search_async(
+                    query=effective_rag_query, extracted_constraints=extracted,
+                    mode=retrieval_mode, allow_remote_embedding=allow_remote_embedding,
                     enable_kg_reasoning=enable_kg_reasoning,
-                )
-            )
-            jev_decision, pre_rag_result = await asyncio.gather(jev_task, rag_pre_task)
-        else:
-            jev_decision = await jev_task
-            pre_rag_result = None
+                ))
+                jev_decision, pre_rag_result = await asyncio.gather(jev_task, rag_pre_task)
+                rag_span.set_attributes({
+                    "huigou.rag.count": len((pre_rag_result or {}).get("product_cards") or [])
+                })
+                rag_span.end()
+            else:
+                jev_decision = await jev_task
+                pre_rag_result = None
+            router_span.end()
+        except BaseException:
+            tasks = [task for task in (jev_task, rag_pre_task) if task is not None]
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
 
         # 元对话纠错覆盖：若为质疑推荐或卡片丢失，100% 恢复上一轮快照，不重新检索
         if is_meta_correction and last_rec and last_rec.get("product_cards"):
@@ -1005,8 +1109,11 @@ class ShoppingAgentOrchestrator:
                 complement_pills_override = list(pre_rag_result.get("complement_pills") or [])
 
         missing_order_reply_msg: Optional[str] = None
+        tool_span = (turn.start_child("tool.order_aftersales", "TOOL")
+                     if primary_intent in ("order_query", "aftersales_qa") else None)
         if primary_intent == "order_query":
-            order_result = self.order_tools.query_order_status(
+            order_result = observation.tool(
+                self.order_tools.query_order_status,
                 order_id=entities.get("order_id"),
                 query_text=clean_query,
                 current_user=current_user,
@@ -1024,7 +1131,8 @@ class ShoppingAgentOrchestrator:
                 )
                 order_result = None
         elif primary_intent == "aftersales_qa":
-            aftersales_result = self.order_tools.evaluate_aftersales_eligibility(
+            aftersales_result = observation.tool(
+                self.order_tools.evaluate_aftersales_eligibility,
                 order_id=entities.get("order_id"),
                 query_text=clean_query,
                 current_user=current_user,
@@ -1037,7 +1145,8 @@ class ShoppingAgentOrchestrator:
                 aftersales_result = None
                 order_result = None
             elif aftersales_result and aftersales_result.get("found"):
-                order_result = self.order_tools.query_order_status(
+                order_result = observation.tool(
+                    self.order_tools.query_order_status,
                     order_id=aftersales_result.get("order_id") or entities.get("order_id"),
                     query_text=clean_query,
                     current_user=current_user,
@@ -1051,6 +1160,8 @@ class ShoppingAgentOrchestrator:
                 aftersales_result = None
                 order_result = None
         elif detected_missing_item:
+            # 切换至未上架缺货品类：物理斩断旧品类会话推荐缓存，杜绝后续轮次强推旧配件
+            _SESSION_RECOMMENDED_CACHE.pop(session_id, None)
             primary_intent = "product_recommend"
             jev_decision["primary_intent"] = "product_recommend"
             hook_rec = analytics_service.record_wishlist_hook(
@@ -1100,6 +1211,7 @@ class ShoppingAgentOrchestrator:
             rag_result = pre_rag_result
 
             # 候选集集合代数锁定 (CandidateLockManager)
+            raw_pre_cards = list(rag_result["product_cards"]) if (rag_result and rag_result.get("product_cards")) else []
             if last_rec and last_rec.get("product_cards") and rag_result and rag_result.get("product_cards"):
                 reconciled_cards, diff_meta = CandidateLockManager.reconcile_candidates(
                     current_query=clean_query,
@@ -1115,6 +1227,18 @@ class ShoppingAgentOrchestrator:
                 if target_cards:
                     rag_result["product_cards"] = target_cards
 
+            # 视觉原图 SHA-256 指纹命中同款时，在保留横评候选的前提下稳定置顶该同款
+            if vision_info and vision_info.get("matched_sku_id") and rag_result and rag_result.get("product_cards"):
+                v_sid = vision_info["matched_sku_id"]
+                cur_cards = list(rag_result["product_cards"])
+                v_card = next((c for c in cur_cards if c.get("sku_id") == v_sid), None) or next(
+                    (c for c in raw_pre_cards if c.get("sku_id") == v_sid), None
+                )
+                if v_card is not None:
+                    rag_result["product_cards"] = (
+                        [v_card] + [c for c in cur_cards if c.get("sku_id") != v_sid]
+                    )[: CandidateLockManager.DEFAULT_CAPACITY]
+
             # 单品现货/发货/库存问询聚焦：只保留锁定款式
             is_single_item_fulfillment_query = (
                 any(k in clean_query for k in ("现货", "发货", "几天到", "到货", "发货地", "库存"))
@@ -1124,6 +1248,11 @@ class ShoppingAgentOrchestrator:
                 rag_result["product_cards"] = rag_result["product_cards"][:1]
                 if rag_result.get("price_explain_cards"):
                     rag_result["price_explain_cards"] = rag_result["price_explain_cards"][:1]
+
+        if tool_span is not None:
+            tool_span.set_attributes({"huigou.tool.count": sum(observation.counts.values())})
+            tool_span.end()
+        turn.set_attributes({"huigou.primary_intent": primary_intent})
 
         # ====================================================================
         # Step 4: 发送 SSE 事件 1 —— `event: decision_meta`
@@ -1142,6 +1271,11 @@ class ShoppingAgentOrchestrator:
 
         product_cards_list = rag_result["product_cards"] if rag_result else []
         ledger_constraints = dict(extracted)
+        if sub_category:
+            ledger_constraints["sub_category"] = sub_category
+        if detected_missing_item:
+            ledger_constraints["sub_category"] = None
+            ledger_constraints["_force_category_reset"] = True
         if ledger_constraints.get("max_price") is not None and "budget_max" not in ledger_constraints:
             ledger_constraints["budget_max"] = ledger_constraints["max_price"]
         if isinstance(ledger_constraints.get("excluded_specs"), dict):
@@ -1403,15 +1537,38 @@ class ShoppingAgentOrchestrator:
         yield format_sse_event("agent_status", {"status": "generating", "text": "惠购小助手正在组织专业回答..."})
 
         stream_filter = SlidingWindowStreamFilter(overlap_chars=12)
-        selected_node = self.llm_router.select_node()
-        gateway_node_used = selected_node.name
+        agentcc_eligible = False
+        policy_denied = False
+        selected_node = None
+        is_local_shortcircuit = bool(missing_order_reply_msg or missing_stock_reply_msg)
+        if not is_local_shortcircuit:
+            select_text_fn = getattr(self.llm_router, "select_text_node", None)
+            if select_text_fn is not None:
+                agentcc_eligible = (
+                    not has_image and primary_intent not in ("order_query", "aftersales_qa", "privacy_guard")
+                    and order_result is None and aftersales_result is None and get_settings().agentcc_enabled
+                )
+                try:
+                    selected_node = select_text_fn(
+                        allow_remote_llm=allow_remote_llm, has_image=has_image,
+                        agentcc_eligible=agentcc_eligible,
+                    )
+                except AgentCCPolicyDenied:
+                    selected_node = None
+                    policy_denied = True
+            elif allow_remote_llm:
+                selected_node = self.llm_router.select_node()
+        metrics_node = selected_node or self.llm_router.primary_node
+        gateway_node_used = selected_node.name if selected_node else "deterministic-local-synthesizer"
+        llm_span = None
+        llm_usage_source = "local_estimated"
         llm_input_tokens = count_tokens_exact(static_prefix) + count_tokens_exact(llm_input_text)
         llm_output_tokens = 0
         llm_cached_tokens = 0
         emitted_full_text_parts: List[str] = []
 
         remote_succeeded = False
-        if missing_order_reply_msg:
+        if missing_order_reply_msg and not policy_denied:
             gateway_node_used = "missing-order-guard"
             chunk_size = 28
             for i in range(0, len(missing_order_reply_msg), chunk_size):
@@ -1429,7 +1586,7 @@ class ShoppingAgentOrchestrator:
                 emitted_full_text_parts.append(tail_piece)
                 yield format_sse_event("text_delta", {"delta": tail_piece})
             remote_succeeded = True
-        elif missing_stock_reply_msg:
+        elif missing_stock_reply_msg and not policy_denied:
             gateway_node_used = "missing-stock-wishlist"
             chunk_size = 28
             for i in range(0, len(missing_stock_reply_msg), chunk_size):
@@ -1447,34 +1604,56 @@ class ShoppingAgentOrchestrator:
                 emitted_full_text_parts.append(tail_piece)
                 yield format_sse_event("text_delta", {"delta": tail_piece})
             remote_succeeded = True
-        elif allow_remote_llm and selected_node.api_key:
+        elif allow_remote_llm and selected_node is not None and selected_node.api_key:
+            llm_span = turn.start_child("llm.mmsp_stream", "LLM", attrs={
+                "gen_ai.operation.name": "chat",
+                "gen_ai.request.model": selected_node.model,
+                "gen_ai.provider.name": selected_node.protocol,
+                "huigou.llm_usage_source": llm_usage_source,
+            })
             initial_cards = list(rag_result["product_cards"]) if (rag_result and rag_result.get("product_cards")) else []
             aligner = StreamOrderAligner(candidate_cards=initial_cards)
             t_llm_0 = time.perf_counter()
+            breaker_settled = False
+            llm_outcome: Outcome = "error"
             try:
-                async for item in self.mmsp_gateway.stream_chat_mmsp(
-                    node=selected_node,
-                    static_prefix=static_prefix,
-                    messages_list=messages_list[1:],
-                    image_data_url=vision_info.get("data_url") if vision_info else None,
-                    session_id=session_id,
-                ):
-                    if item["type"] == "delta":
-                        clean_delta = aligner.feed_chunk(item["delta"])
-                        safe_chunk = stream_filter.filter_delta(clean_delta)
-                        if safe_chunk:
-                            if ttft_ms is None:
-                                ttft_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
-                            emitted_full_text_parts.append(safe_chunk)
-                            yield format_sse_event("text_delta", {"delta": safe_chunk})
-                    elif item["type"] == "usage":
-                        u = item["usage"]
-                        if isinstance(u, dict):
-                            llm_input_tokens = int(u.get("input_tokens") or llm_input_tokens)
-                            llm_output_tokens = int(u.get("output_tokens") or 0)
-                            details = u.get("input_tokens_details") or {}
-                            if isinstance(details, dict):
-                                llm_cached_tokens = int(details.get("cached_tokens") or 0)
+                if selected_node.protocol == "agentcc-openai-chat":
+                    if not agentcc_eligible:
+                        raise AgentCCPolicyDenied()
+                    from app.future_agi.agentcc import stream_agentcc
+                    raw_stream = stream_agentcc(
+                        node=selected_node,
+                        static_prefix=static_prefix,
+                        messages_list=messages_list[1:],
+                    )
+                else:
+                    raw_stream = self.mmsp_gateway.stream_chat_mmsp(
+                        node=selected_node,
+                        static_prefix=static_prefix,
+                        messages_list=messages_list[1:],
+                        image_data_url=vision_info.get("data_url") if vision_info else None,
+                        session_id=session_id,
+                    )
+                async with aclosing(raw_stream) as chunks:
+                    async for item in chunks:
+                        if item["type"] == "delta":
+                            clean_delta = aligner.feed_chunk(item["delta"])
+                            safe_chunk = stream_filter.filter_delta(clean_delta)
+                            if safe_chunk:
+                                if ttft_ms is None:
+                                    ttft_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
+                                emitted_full_text_parts.append(safe_chunk)
+                                yield format_sse_event("text_delta", {"delta": safe_chunk})
+                        elif item["type"] == "usage":
+                            u = item["usage"]
+                            if isinstance(u, dict) and u:
+                                llm_usage_source = "provider_reported"
+                                llm_span.set_attributes({"huigou.llm_usage_source": llm_usage_source})
+                                llm_input_tokens = int(u.get("input_tokens") or llm_input_tokens)
+                                llm_output_tokens = int(u.get("output_tokens") or 0)
+                                details = u.get("input_tokens_details") or {}
+                                if isinstance(details, dict):
+                                    llm_cached_tokens = int(details.get("cached_tokens") or 0)
 
                 aligner_tail = aligner.flush()
                 tail_chunk = stream_filter.flush()
@@ -1493,7 +1672,9 @@ class ShoppingAgentOrchestrator:
 
                 if emitted_full_text_parts:
                     remote_succeeded = True
+                    llm_outcome = "ok"
                     selected_node.breaker.record_success()
+                    breaker_settled = True
                     selected_node.update_latency((time.perf_counter() - t_llm_0) * 1000.0)
                     aligned_cards = aligner.finalize_aligned_cards()
                     if aligned_cards and rag_result:
@@ -1508,16 +1689,52 @@ class ShoppingAgentOrchestrator:
                                 "ui_cards_sync",
                                 {"product_cards": aligned_cards, "reason": "stream_order_alignment"},
                             )
-            except Exception as exc:
-                logger.warning(f"[ShoppingAgentOrchestrator] MMSP 远端网关异常，切换本地确定性合成兜底: {exc}")
+            except AgentCCPolicyDenied:
+                policy_denied = True
+                llm_outcome = "blocked"
+            except (asyncio.CancelledError, GeneratorExit):
+                llm_outcome = "cancelled"
+                raise
+            except Exception:
+                logger.warning("MMSP_STREAM_ERROR")
                 selected_node.breaker.record_failure()
+                breaker_settled = True
+                llm_outcome = "error"
+            finally:
+                if not breaker_settled and hasattr(selected_node.breaker, "release_probe"):
+                    selected_node.breaker.release_probe()
+                usage_attrs = {
+                    "huigou.llm_usage_source": llm_usage_source,
+                    "huigou.llm.fallback": not remote_succeeded and not policy_denied,
+                }
+                if llm_usage_source == "provider_reported" or remote_succeeded:
+                    usage_attrs.update({
+                        "gen_ai.usage.input_tokens": llm_input_tokens,
+                        "gen_ai.usage.output_tokens": llm_output_tokens or count_tokens_exact("".join(emitted_full_text_parts)),
+                        "gen_ai.usage.cache_read.input_tokens": llm_cached_tokens,
+                    })
+                llm_span.set_attributes(usage_attrs)
+                llm_span.end(llm_outcome)
+        elif selected_node is not None and hasattr(selected_node.breaker, "release_probe"):
+            selected_node.breaker.release_probe()
 
-        if not remote_succeeded:
-            gateway_node_used = (
-                "deterministic-local-synthesizer"
-                if not allow_remote_llm
-                else f"{selected_node.name}->deterministic-fallback"
-            )
+        if policy_denied:
+            observation.outcome = "blocked"
+            turn.set_attributes({"huigou.guard.blocked": True})
+            gateway_node_used = "agentcc-policy-denied"
+            refusal = "抱歉，您的请求触发了平台安全策略，无法继续回答。"
+            if ttft_ms is None:
+                ttft_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
+            emitted_full_text_parts.append(refusal)
+            yield format_sse_event("text_delta", {"delta": refusal})
+        elif not remote_succeeded and not emitted_full_text_parts:
+            stream_filter = SlidingWindowStreamFilter(overlap_chars=12)
+            if not allow_remote_llm:
+                gateway_node_used = "deterministic-local-synthesizer"
+            elif selected_node is None:
+                gateway_node_used = "all-nodes-open->deterministic-fallback"
+            else:
+                gateway_node_used = f"{selected_node.name}->deterministic-fallback"
             det_text = synthesize_deterministic_response(
                 user_query=clean_query,
                 jev_decision=jev_decision,
@@ -1554,13 +1771,14 @@ class ShoppingAgentOrchestrator:
         # 阶段三分级置信度与兜底免责声明（仅当真正降级到本地合成器或极低置信度时追加，不污染真大模型输出）
         conf_val = float(jev_decision.get("intent_confidence", 1.0))
         is_rule_synth = not remote_succeeded
-        if (conf_val < 0.60 or is_rule_synth) and not missing_order_reply_msg and not missing_stock_reply_msg and not handoff_guard:
+        if not policy_denied and (conf_val < 0.60 or is_rule_synth) and not missing_order_reply_msg and not missing_stock_reply_msg and not handoff_guard:
             disclaimer = "\n\n[温馨提示] 以上信息由惠购平台规则知识库生成，具体商品配置、实时库存与优惠规则请以商品详情页最终结算为准。"
             emitted_full_text_parts.append(disclaimer)
             yield format_sse_event("text_delta", {"delta": disclaimer})
 
         full_emitted_text = "".join(emitted_full_text_parts)
         # 在线 L3 运行时幻觉门控与自愈闭环
+        guard_span = turn.start_child("guard.hallucination", "GUARDRAIL")
         guard_res = RuntimeHallucinationGuard.verify_and_heal(
             emitted_text=full_emitted_text,
             user_query=clean_query,
@@ -1571,6 +1789,9 @@ class ShoppingAgentOrchestrator:
             rag_result=rag_result,
             history_texts=[str(m.get("content") or "") for m in active_msgs[-6:]],
         )
+        guard_span.set_attributes({"huigou.guard.passed": bool(guard_res["passed"]),
+                                   "huigou.guard.healed": not guard_res["passed"]})
+        guard_span.end()
         if not guard_res["passed"]:
             full_emitted_text = guard_res["healed_text"]
             yield format_sse_event(
@@ -1679,7 +1900,9 @@ class ShoppingAgentOrchestrator:
         if ttft_ms is None:
             ttft_ms = total_rtt_ms
 
-        is_shortcircuit_reply = gateway_node_used in ("missing-stock-wishlist", "content_guard_shortcircuit")
+        is_shortcircuit_reply = gateway_node_used in (
+            "missing-stock-wishlist", "content_guard_shortcircuit", "missing-order-guard", "agentcc-policy-denied"
+        )
         reported_static_tokens = 0 if is_shortcircuit_reply else align_metrics["static_prefix_tokens"]
         reported_dynamic_tokens = 0 if is_shortcircuit_reply else align_metrics["dynamic_suffix_tokens"]
         reported_llm_out_tokens = 0 if is_shortcircuit_reply else llm_output_tokens
@@ -1715,13 +1938,13 @@ class ShoppingAgentOrchestrator:
             "jev_input_tokens": jev_decision.get("jev_input_tokens", 0),
             "jev_output_tokens": jev_decision.get("jev_output_tokens", 0),
             "jev_cache_hit": bool(jev_decision.get("cache_hit", False)),
-            "llm_input_tokens": llm_input_tokens,
+            "llm_input_tokens": 0 if is_shortcircuit_reply else llm_input_tokens,
             "llm_output_tokens": reported_llm_out_tokens,
-            "llm_cached_tokens": llm_cached_tokens,
+            "llm_cached_tokens": 0 if is_shortcircuit_reply else llm_cached_tokens,
             "gateway_node": gateway_node_used,
-            "llm_fallback_active": not remote_succeeded,
-            "ewma_latency_ms": selected_node.ewma_latency_ms,
-            "circuit_breaker_state": selected_node.breaker.state,
+            "llm_fallback_active": not remote_succeeded and not policy_denied,
+            "ewma_latency_ms": metrics_node.ewma_latency_ms,
+            "circuit_breaker_state": metrics_node.breaker.state,
             "rtc_voice_enabled": settings.enable_rtc_voice,
             "has_image": bool(vision_info),
             "vision_recognized_item": (
@@ -1731,24 +1954,30 @@ class ShoppingAgentOrchestrator:
                 vision_info.get("scene_type") if vision_info else None
             ),
         }
+        turn.set_attributes({"huigou.ttft_ms": ttft_ms, "huigou.total_rtt_ms": total_rtt_ms,
+                             "huigou.prefix_cache_aligned": align_metrics["prefix_cache_aligned"]})
+        telemetry_payload.update(turn.telemetry())
+        observation.evidence(
+            decision_meta_payload, guard_passed=bool(guard_res["passed"]) and not policy_denied,
+            patch_action="block" if policy_denied else guard_res.get("patch_action", "none"),
+            ledger=decision_meta_payload.get("decision_ledger"), rag_result=rag_result,
+            order_result=order_result, aftersales_result=aftersales_result,
+        )
         yield format_sse_event("telemetry", telemetry_payload)
 
         # 实时审计入库 (AdminAnalyticsService)
-        try:
-            analytics_service.record_chat_turn(
-                message_id=message_id,
-                session_id=session_id,
-                tenant_id=tenant_id,
-                client_ip=client_ip,
-                user_agent=user_agent,
-                user_query=clean_query,
-                response_text=full_emitted_text,
-                decision_meta=decision_meta_payload,
-                ui_cards=ui_cards_payload,
-                telemetry=telemetry_payload,
-            )
-        except Exception as audit_err:
-            logger.warning(f"[ShoppingAgentOrchestrator] 审计日志写入异常: {audit_err}")
+        observation.record(
+            message_id=message_id,
+            session_id=session_id,
+            tenant_id=tenant_id,
+            client_ip=client_ip,
+            user_agent=user_agent,
+            user_query=clean_query,
+            response_text=full_emitted_text,
+            decision_meta=decision_meta_payload,
+            ui_cards=ui_cards_payload,
+            telemetry=telemetry_payload,
+        )
 
         # ====================================================================
         # Step 10: 发送 SSE 事件 6 —— `event: done`

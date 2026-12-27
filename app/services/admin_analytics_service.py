@@ -302,6 +302,16 @@ class AdminAnalyticsService:
                 CREATE INDEX IF NOT EXISTS idx_hallucination_created ON hallucination_audit_logs(created_at DESC);
                 """
             )
+            self._has_trace_id_col = False
+            try:
+                columns = {row[1] for row in cur.execute("PRAGMA table_info(chat_audit_logs)")}
+                if "trace_id" not in columns:
+                    cur.execute("ALTER TABLE chat_audit_logs ADD COLUMN trace_id TEXT")
+                cur.execute("CREATE INDEX IF NOT EXISTS idx_audit_trace_id ON chat_audit_logs(trace_id)")
+                self._has_trace_id_col = True
+            except sqlite3.Error:
+                # Older/read-only deployments can keep using the original INSERT.
+                self._has_trace_id_col = False
             try:
                 cur.execute("ALTER TABLE eval_benchmark_cases ADD COLUMN metadata_json TEXT DEFAULT '{}'")
             except sqlite3.OperationalError:
@@ -586,49 +596,62 @@ class AdminAnalyticsService:
 
         conn = self._connect()
         try:
-            conn.execute(
-                """
-                INSERT OR REPLACE INTO chat_audit_logs (
-                    message_id, session_id, tenant_id, client_ip, ip_region, user_agent,
-                    user_query, ai_response, primary_intent, jev_confidence, decision_source,
-                    constraint_status, sub_category, top_skus_json, ui_cards_json,
-                    static_prefix_md5, prefix_cache_aligned, static_prefix_tokens,
-                    dynamic_suffix_tokens, completion_tokens, total_tokens,
-                    ttft_ms, total_rtt_ms, rag_retrieve_ms, handoff_triggered,
-                    feedback_rating, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    message_id,
-                    session_id,
-                    "platform_huigou",
-                    clean_ip,
-                    region,
-                    (user_agent or "Mozilla/5.0")[:250],
-                    user_query,
-                    final_ai_response,
-                    str(decision_meta.get("primary_intent") or "product_recommend"),
-                    float(decision_meta.get("intent_confidence") or 1.0),
-                    str(decision_meta.get("decision_source") or "local_rule"),
-                    str(decision_meta.get("constraint_status") or "none"),
-                    decision_meta.get("sub_category")
-                    or (decision_meta.get("extracted_constraints") or {}).get("sub_category"),
-                    json.dumps(top_skus, ensure_ascii=False),
-                    json.dumps(ui_cards, ensure_ascii=False),
-                    str(telemetry.get("static_prefix_md5") or real_md5),
-                    1 if telemetry.get("prefix_cache_aligned", True) else 0,
-                    static_tok,
-                    dyn_tok,
-                    comp_tok,
-                    total_tok,
-                    float(telemetry.get("ttft_ms") or 0.0),
-                    float(telemetry.get("total_rtt_ms") or 0.0),
-                    float(telemetry.get("rag_retrieve_ms") or 0.0),
-                    handoff,
-                    "none",
-                    now_iso,
-                ),
+            columns = """
+                message_id, session_id, tenant_id, client_ip, ip_region, user_agent,
+                user_query, ai_response, primary_intent, jev_confidence, decision_source,
+                constraint_status, sub_category, top_skus_json, ui_cards_json,
+                static_prefix_md5, prefix_cache_aligned, static_prefix_tokens,
+                dynamic_suffix_tokens, completion_tokens, total_tokens,
+                ttft_ms, total_rtt_ms, rag_retrieve_ms, handoff_triggered,
+                feedback_rating, created_at
+            """
+            values = (
+                message_id,
+                session_id,
+                "platform_huigou",
+                clean_ip,
+                region,
+                (user_agent or "Mozilla/5.0")[:250],
+                user_query,
+                final_ai_response,
+                str(decision_meta.get("primary_intent") or "product_recommend"),
+                float(decision_meta.get("intent_confidence") or 1.0),
+                str(decision_meta.get("decision_source") or "local_rule"),
+                str(decision_meta.get("constraint_status") or "none"),
+                decision_meta.get("sub_category")
+                or (decision_meta.get("extracted_constraints") or {}).get("sub_category"),
+                json.dumps(top_skus, ensure_ascii=False),
+                json.dumps(ui_cards, ensure_ascii=False),
+                str(telemetry.get("static_prefix_md5") or real_md5),
+                1 if telemetry.get("prefix_cache_aligned", True) else 0,
+                static_tok,
+                dyn_tok,
+                comp_tok,
+                total_tok,
+                float(telemetry.get("ttft_ms") or 0.0),
+                float(telemetry.get("total_rtt_ms") or 0.0),
+                float(telemetry.get("rag_retrieve_ms") or 0.0),
+                handoff,
+                "none",
+                now_iso,
             )
+            trace_id = str(telemetry.get("trace_id") or "").strip() or None
+            placeholders = ", ".join("?" for _ in values)
+            if self._has_trace_id_col:
+                try:
+                    conn.execute(
+                        f"INSERT OR REPLACE INTO chat_audit_logs ({columns}, trace_id) "
+                        f"VALUES ({placeholders}, ?)", values + (trace_id,),
+                    )
+                except sqlite3.OperationalError as exc:
+                    if "no column named trace_id" not in str(exc).lower():
+                        raise
+                    self._has_trace_id_col = False
+            if not self._has_trace_id_col:
+                conn.execute(
+                    f"INSERT OR REPLACE INTO chat_audit_logs ({columns}) VALUES ({placeholders})",
+                    values,
+                )
             if handoff:
                 ticket_id = f"TK-{datetime.now(timezone.utc).strftime('%Y%m%d')}-{secrets.token_hex(2).upper()}"
                 conn.execute(
